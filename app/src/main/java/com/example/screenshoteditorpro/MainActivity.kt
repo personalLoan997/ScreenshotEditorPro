@@ -1,5 +1,6 @@
 package com.example.screenshoteditorpro
 
+import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -8,8 +9,12 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -41,6 +46,7 @@ import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.OutputStream
 
 data class OcrElement(
     val text: String,
@@ -160,7 +166,6 @@ fun EditorApp() {
                                     val scaledRect = scaleRectToFit(
                                         element.androidRect, bmp.width, bmp.height, canvasSize
                                     )
-                                    // Yaha fix kiya gaya hai: offset direct pass hota hai
                                     scaledRect.contains(offset)
                                 }
                                 if (tapped != null) {
@@ -180,8 +185,7 @@ fun EditorApp() {
                             drawRect(
                                 color = androidx.compose.ui.graphics.Color(0xFF38BDF8).copy(alpha = 0.3f),
                                 topLeft = Offset(scaledRect.left, scaledRect.top),
-                                // Yaha fix kiya gaya hai: width() nahi, width property
-                                size = Size(scaledRect.width, scaledRect.height) 
+                                size = Size(scaledRect.width, scaledRect.height)
                             )
                             drawRect(
                                 color = androidx.compose.ui.graphics.Color(0xFF38BDF8),
@@ -195,14 +199,38 @@ fun EditorApp() {
             }
             
             Spacer(modifier = Modifier.height(16.dp))
-            Button(onClick = { 
-                imageBitmap = null; 
-                ocrElements = emptyList();
-                selectedElement = null;
-                showEditSheet = false;
-                statusText = "Choose an image to start."
-            }) {
-                Text("Change Image")
+            
+            // Yaha maine Save Button add kiya hai
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = { 
+                        imageBitmap = null; 
+                        ocrElements = emptyList();
+                        selectedElement = null;
+                        showEditSheet = false;
+                        statusText = "Choose an image to start."
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Change Image")
+                }
+                
+                Button(
+                    onClick = {
+                        if (imageBitmap != null) {
+                            saveImageToGallery(context, imageBitmap!!)
+                            statusText = "✓ Image saved to Gallery!"
+                            Toast.makeText(context, "Image saved to Gallery!", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFF38BDF8)),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("💾 Save Image")
+                }
             }
         }
 
@@ -275,6 +303,34 @@ fun EditorApp() {
     }
 }
 
+// SAVE IMAGE FUNCTION (Gallery me save karne ke liye)
+fun saveImageToGallery(context: android.content.Context, bitmap: Bitmap) {
+    val fileName = "Edited_Screenshot_${System.currentTimeMillis()}.png"
+    var uri: Uri? = null
+    
+    try {
+        val contentValues = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES)
+            }
+        }
+
+        uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
+        uri?.let {
+            val outputStream: OutputStream? = context.contentResolver.openOutputStream(it)
+            outputStream?.use { stream ->
+                bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+            }
+        }
+    } catch (e: Exception) {
+        e.printStackTrace()
+        // Agar upar wala fail ho jaye (purane android ke liye), toh direct save karo
+        MediaStore.Images.Media.insertImage(context.contentResolver, bitmap, fileName, "Edited Screenshot")
+    }
+}
+
 fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
     val recognizer = TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
     val image = InputImage.fromBitmap(bitmap, 0)
@@ -303,7 +359,6 @@ fun applyTextReplacement(original: Bitmap, element: OcrElement, newText: String)
     val canvas = Canvas(mutableBitmap)
     val bounds = element.androidRect
 
-    // Background color sample logic
     val sampleX = if (bounds.left > 4) bounds.left - 4 else bounds.left + 4
     val sampleY = bounds.centerY()
     val bgColor = original.getPixel(sampleX, sampleY)

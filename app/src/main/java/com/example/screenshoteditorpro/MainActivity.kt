@@ -200,7 +200,6 @@ fun EditorApp() {
             
             Spacer(modifier = Modifier.height(16.dp))
             
-            // Yaha maine Save Button add kiya hai
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -289,7 +288,7 @@ fun EditorApp() {
                                     newText = editText
                                 )
                                 imageBitmap = newBitmap
-                                statusText = "✓ Text replaced successfully!"
+                                statusText = "✓ Text replaced smoothly!"
                             }
                             showEditSheet = false
                         },
@@ -303,7 +302,7 @@ fun EditorApp() {
     }
 }
 
-// SAVE IMAGE FUNCTION (Gallery me save karne ke liye)
+// SAVE IMAGE FUNCTION
 fun saveImageToGallery(context: android.content.Context, bitmap: Bitmap) {
     val fileName = "Edited_Screenshot_${System.currentTimeMillis()}.png"
     var uri: Uri? = null
@@ -326,7 +325,6 @@ fun saveImageToGallery(context: android.content.Context, bitmap: Bitmap) {
         }
     } catch (e: Exception) {
         e.printStackTrace()
-        // Agar upar wala fail ho jaye (purane android ke liye), toh direct save karo
         MediaStore.Images.Media.insertImage(context.contentResolver, bitmap, fileName, "Edited Screenshot")
     }
 }
@@ -354,37 +352,63 @@ fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
         }
 }
 
+// ADVANCED INPAINTING & TEXT DRAWING FUNCTION
 fun applyTextReplacement(original: Bitmap, element: OcrElement, newText: String): Bitmap {
     val mutableBitmap = original.copy(Bitmap.Config.ARGB_8888, true)
     val canvas = Canvas(mutableBitmap)
     val bounds = element.androidRect
-
-    val sampleX = if (bounds.left > 4) bounds.left - 4 else bounds.left + 4
-    val sampleY = bounds.centerY()
-    val bgColor = original.getPixel(sampleX, sampleY)
-
-    val eraserPaint = Paint()
-    eraserPaint.color = bgColor
-    eraserPaint.style = Paint.Style.FILL
     
-    val eraseRect = Rect(
-        bounds.left - 2,
-        bounds.top - 2,
-        bounds.right + 2,
-        bounds.bottom + 2
-    )
-    canvas.drawRect(eraseRect, eraserPaint)
+    // 1. SMART BACKGROUND SAMPLING (Gradient ko bachane ke liye)
+    // Hum box ke left aur right side se background utha kar beech me fill karenge
+    val leftColor = original.getPixel(maxOf(bounds.left - 2, 0), bounds.centerY())
+    val rightColor = original.getPixel(minOf(bounds.right + 2, original.width - 1), bounds.centerY())
+    
+    val paint = Paint()
+    paint.isAntiAlias = true
+    
+    // Purana text mitao (Inpainting)
+    for (x in bounds.left..bounds.right) {
+        // Left se right tak color mix karo taaki gradient bana rahe
+        val ratio = (x - bounds.left).toFloat() / bounds.width().toFloat()
+        val interpolatedColor = android.graphics.Color.argb(
+            (Color.alpha(leftColor) * (1 - ratio) + Color.alpha(rightColor) * ratio).toInt(),
+            (Color.red(leftColor) * (1 - ratio) + Color.red(rightColor) * ratio).toInt(),
+            (Color.green(leftColor) * (1 - ratio) + Color.green(rightColor) * ratio).toInt(),
+            (Color.blue(leftColor) * (1 - ratio) + Color.blue(rightColor) * ratio).toInt()
+        )
+        paint.color = interpolatedColor
+        canvas.drawLine(x.toFloat(), bounds.top.toFloat(), x.toFloat(), bounds.bottom.toFloat(), paint)
+    }
 
+    // 2. ORIGINAL TEXT COLOR & SIZE MATCH KARNA
     val textPaint = Paint()
-    textPaint.color = Color.BLACK
-    textPaint.textSize = bounds.height().toFloat() * 0.8f
     textPaint.isAntiAlias = true
     textPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     
-    if (android.graphics.Color.luminance(bgColor) < 0.5f) {
+    // Original text ke pixel colors se average color nikaalo (mostly text color white/yellow hota hai)
+    var rSum = 0; var gSum = 0; var bSum = 0; var count = 0
+    for (x in bounds.left until bounds.right step 2) {
+        for (y in bounds.top until bounds.bottom step 2) {
+            val pColor = original.getPixel(x, y)
+            // Agar pixel background se bahut alag hai (matlab wo text hai)
+            if (Color.luminance(pColor) > 0.5f) { // Assuming text is lighter than background
+                rSum += Color.red(pColor)
+                gSum += Color.green(pColor)
+                bSum += Color.blue(pColor)
+                count++
+            }
+        }
+    }
+    if (count > 0) {
+        textPaint.color = Color.rgb(rSum/count, gSum/count, bSum/count)
+    } else {
         textPaint.color = Color.WHITE
     }
 
+    // Text size auto-adjust (Height ke hisaab se)
+    textPaint.textSize = bounds.height().toFloat() * 0.85f
+
+    // 3. NAYA TEXT DRAW KARO
     val textY = bounds.centerY() - (textPaint.descent() + textPaint.ascent()) / 2
     canvas.drawText(newText, bounds.left.toFloat(), textY, textPaint)
 

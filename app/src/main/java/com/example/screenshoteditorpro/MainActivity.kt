@@ -282,7 +282,7 @@ fun EditorApp() {
                             val currentElement = selectedElement
                             
                             if (currentBitmap != null && currentElement != null && editText.isNotBlank()) {
-                                val newBitmap = applyTextReplacement(
+                                val newBitmap = applyTextReplacementSimple(
                                     original = currentBitmap,
                                     element = currentElement,
                                     newText = editText
@@ -302,11 +302,9 @@ fun EditorApp() {
     }
 }
 
-// SAVE IMAGE FUNCTION
 fun saveImageToGallery(context: android.content.Context, bitmap: Bitmap) {
     val fileName = "Edited_Screenshot_${System.currentTimeMillis()}.png"
     var uri: Uri? = null
-    
     try {
         val contentValues = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
@@ -315,7 +313,6 @@ fun saveImageToGallery(context: android.content.Context, bitmap: Bitmap) {
                 put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES)
             }
         }
-
         uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)
         uri?.let {
             val outputStream: OutputStream? = context.contentResolver.openOutputStream(it)
@@ -332,7 +329,6 @@ fun saveImageToGallery(context: android.content.Context, bitmap: Bitmap) {
 fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
     val recognizer = TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
     val image = InputImage.fromBitmap(bitmap, 0)
-    
     recognizer.process(image)
         .addOnSuccessListener { visionText ->
             val elements = mutableListOf<OcrElement>()
@@ -352,63 +348,46 @@ fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
         }
 }
 
-// ADVANCED INPAINTING & TEXT DRAWING FUNCTION
-fun applyTextReplacement(original: Bitmap, element: OcrElement, newText: String): Bitmap {
+// NAYA FUNCTION: Ekdum simple aur accurate
+fun applyTextReplacementSimple(original: Bitmap, element: OcrElement, newText: String): Bitmap {
     val mutableBitmap = original.copy(Bitmap.Config.ARGB_8888, true)
     val canvas = Canvas(mutableBitmap)
     val bounds = element.androidRect
-    
-    // 1. SMART BACKGROUND SAMPLING (Gradient ko bachane ke liye)
-    // Hum box ke left aur right side se background utha kar beech me fill karenge
-    val leftColor = original.getPixel(maxOf(bounds.left - 2, 0), bounds.centerY())
-    val rightColor = original.getPixel(minOf(bounds.right + 2, original.width - 1), bounds.centerY())
-    
-    val paint = Paint()
-    paint.isAntiAlias = true
-    
-    // Purana text mitao (Inpainting)
-    for (x in bounds.left..bounds.right) {
-        // Left se right tak color mix karo taaki gradient bana rahe
-        val ratio = (x - bounds.left).toFloat() / bounds.width().toFloat()
-        val interpolatedColor = android.graphics.Color.argb(
-            (Color.alpha(leftColor) * (1 - ratio) + Color.alpha(rightColor) * ratio).toInt(),
-            (Color.red(leftColor) * (1 - ratio) + Color.red(rightColor) * ratio).toInt(),
-            (Color.green(leftColor) * (1 - ratio) + Color.green(rightColor) * ratio).toInt(),
-            (Color.blue(leftColor) * (1 - ratio) + Color.blue(rightColor) * ratio).toInt()
-        )
-        paint.color = interpolatedColor
-        canvas.drawLine(x.toFloat(), bounds.top.toFloat(), x.toFloat(), bounds.bottom.toFloat(), paint)
-    }
 
-    // 2. ORIGINAL TEXT COLOR & SIZE MATCH KARNA
+    // 1. Text ko mitao (Background ke color se, thoda bahar ka color utha kar)
+    // Hum box ke bilkul upar (10 pixel upar) ka color uthayenge
+    val sampleY = if (bounds.top > 10) bounds.top - 10 else bounds.bottom + 10
+    val bgColor = original.getPixel(bounds.centerX(), sampleY)
+
+    val eraserPaint = Paint()
+    eraserPaint.color = bgColor
+    eraserPaint.style = Paint.Style.FILL
+    
+    // Box ko thoda bada karke mitao taaki letters ke edges clear ho jayein
+    val eraseRect = Rect(
+        bounds.left - 4,
+        bounds.top - 4,
+        bounds.right + 4,
+        bounds.bottom + 4
+    )
+    canvas.drawRect(eraseRect, eraserPaint)
+
+    // 2. Naya text draw karo (Original size aur style ke sath)
     val textPaint = Paint()
     textPaint.isAntiAlias = true
     textPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     
-    // Original text ke pixel colors se average color nikaalo (mostly text color white/yellow hota hai)
-    var rSum = 0; var gSum = 0; var bSum = 0; var count = 0
-    for (x in bounds.left until bounds.right step 2) {
-        for (y in bounds.top until bounds.bottom step 2) {
-            val pColor = original.getPixel(x, y)
-            // Agar pixel background se bahut alag hai (matlab wo text hai)
-            if (Color.luminance(pColor) > 0.5f) { // Assuming text is lighter than background
-                rSum += Color.red(pColor)
-                gSum += Color.green(pColor)
-                bSum += Color.blue(pColor)
-                count++
-            }
-        }
-    }
-    if (count > 0) {
-        textPaint.color = Color.rgb(rSum/count, gSum/count, bSum/count)
-    } else {
+    // Text ka color: Agar background dark hai toh white, warna black
+    if (android.graphics.Color.luminance(bgColor) < 0.5f) {
         textPaint.color = Color.WHITE
+    } else {
+        textPaint.color = Color.BLACK
     }
 
-    // Text size auto-adjust (Height ke hisaab se)
+    // Text size: Original text ki height ke hisaab se exact
     textPaint.textSize = bounds.height().toFloat() * 0.85f
 
-    // 3. NAYA TEXT DRAW KARO
+    // Text ko center me draw karo
     val textY = bounds.centerY() - (textPaint.descent() + textPaint.ascent()) / 2
     canvas.drawText(newText, bounds.left.toFloat(), textY, textPaint)
 

@@ -42,7 +42,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// Naya data class jisme hum location aur text dono store karenge
 data class OcrElement(
     val text: String,
     val androidRect: Rect
@@ -67,7 +66,6 @@ fun EditorApp() {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     
-    // Image ab mutable bitmap hogi taaki hum usme changes kar sakein
     var imageBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isLoading by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Choose an image to start.") }
@@ -91,7 +89,6 @@ fun EditorApp() {
             coroutineScope.launch(Dispatchers.IO) {
                 try {
                     val source = ImageDecoder.createSource(context.contentResolver, uri)
-                    // Mutable bitmap banaya taaki hum isme edit kar sakein
                     val bitmap = ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
                         decoder.isMutableRequired = true
                     }
@@ -163,7 +160,8 @@ fun EditorApp() {
                                     val scaledRect = scaleRectToFit(
                                         element.androidRect, bmp.width, bmp.height, canvasSize
                                     )
-                                    scaledRect.contains(offset.x, offset.y)
+                                    // Yaha fix kiya gaya hai: offset direct pass hota hai
+                                    scaledRect.contains(offset)
                                 }
                                 if (tapped != null) {
                                     selectedElement = tapped
@@ -182,12 +180,13 @@ fun EditorApp() {
                             drawRect(
                                 color = androidx.compose.ui.graphics.Color(0xFF38BDF8).copy(alpha = 0.3f),
                                 topLeft = Offset(scaledRect.left, scaledRect.top),
-                                size = Size(scaledRect.width(), scaledRect.height())
+                                // Yaha fix kiya gaya hai: width() nahi, width property
+                                size = Size(scaledRect.width, scaledRect.height) 
                             )
                             drawRect(
                                 color = androidx.compose.ui.graphics.Color(0xFF38BDF8),
                                 topLeft = Offset(scaledRect.left, scaledRect.top),
-                                size = Size(scaledRect.width(), scaledRect.height()),
+                                size = Size(scaledRect.width, scaledRect.height),
                                 style = Stroke(width = 3f)
                             )
                         }
@@ -256,7 +255,6 @@ fun EditorApp() {
                             val currentElement = selectedElement
                             
                             if (currentBitmap != null && currentElement != null && editText.isNotBlank()) {
-                                // Asli magic yaha ho raha hai: Purana text mitao aur naya likho
                                 val newBitmap = applyTextReplacement(
                                     original = currentBitmap,
                                     element = currentElement,
@@ -277,7 +275,6 @@ fun EditorApp() {
     }
 }
 
-// OCR FUNCTION
 fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
     val recognizer = TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
     val image = InputImage.fromBitmap(bitmap, 0)
@@ -301,25 +298,20 @@ fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
         }
 }
 
-// IMAGE MANIPULATION FUNCTION (Inpainting + Drawing)
 fun applyTextReplacement(original: Bitmap, element: OcrElement, newText: String): Bitmap {
-    // 1. Mutable copy banao taaki hum usme draw kar sakein
     val mutableBitmap = original.copy(Bitmap.Config.ARGB_8888, true)
     val canvas = Canvas(mutableBitmap)
     val bounds = element.androidRect
 
-    // 2. Background ka color sample karo (text ke aas-paas ka color)
-    // Hum text box ke thoda bahar se 4 pixels ka average le rahe hain
+    // Background color sample logic
     val sampleX = if (bounds.left > 4) bounds.left - 4 else bounds.left + 4
     val sampleY = bounds.centerY()
     val bgColor = original.getPixel(sampleX, sampleY)
 
-    // 3. Purana text mitao (Inpainting ke liye hum background color se box fill kar rahe hain)
     val eraserPaint = Paint()
     eraserPaint.color = bgColor
     eraserPaint.style = Paint.Style.FILL
     
-    // Thoda padding add karte hain taaki text edge se clear ho jaye
     val eraseRect = Rect(
         bounds.left - 2,
         bounds.top - 2,
@@ -328,26 +320,22 @@ fun applyTextReplacement(original: Bitmap, element: OcrElement, newText: String)
     )
     canvas.drawRect(eraseRect, eraserPaint)
 
-    // 4. Naya text draw karo
     val textPaint = Paint()
-    textPaint.color = Color.BLACK // Ya agar background dark hai toh Color.WHITE
-    textPaint.textSize = bounds.height().toFloat() * 0.8f // Text ki height auto set
+    textPaint.color = Color.BLACK
+    textPaint.textSize = bounds.height().toFloat() * 0.8f
     textPaint.isAntiAlias = true
     textPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     
-    // Agar background dark hai (jaise black), toh text white kar do
     if (android.graphics.Color.luminance(bgColor) < 0.5f) {
         textPaint.color = Color.WHITE
     }
 
-    // Text ko box ke center me vertically align karo
     val textY = bounds.centerY() - (textPaint.descent() + textPaint.ascent()) / 2
     canvas.drawText(newText, bounds.left.toFloat(), textY, textPaint)
 
     return mutableBitmap
 }
 
-// Scale function
 fun scaleRectToFit(rect: Rect, imageWidth: Int, imageHeight: Int, canvasSize: Size): androidx.compose.ui.geometry.Rect {
     val imageRatio = imageWidth.toFloat() / imageHeight.toFloat()
     val canvasRatio = canvasSize.width / canvasSize.height

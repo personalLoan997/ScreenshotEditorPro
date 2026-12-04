@@ -31,7 +31,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.unit.toSize // Ye import add kiya gaya hai
+import androidx.compose.ui.unit.toSize
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
@@ -39,7 +39,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// Data class for OCR text and its bounding box
 data class OcrElement(
     val text: String,
     val boundingBox: Rect
@@ -58,6 +57,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditorApp() {
     val context = LocalContext.current
@@ -67,8 +67,12 @@ fun EditorApp() {
     var isLoading by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Choose an image to start.") }
     var ocrElements by remember { mutableStateOf<List<OcrElement>>(emptyList()) }
-    var selectedElement by remember { mutableStateOf<OcrElement?>(null) }
     var canvasSize by remember { mutableStateOf(Size.Zero) }
+
+    // Naye variables Editing ke liye
+    var selectedElement by remember { mutableStateOf<OcrElement?>(null) }
+    var showEditSheet by remember { mutableStateOf(false) }
+    var editText by remember { mutableStateOf("") }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -78,6 +82,7 @@ fun EditorApp() {
             statusText = "Loading image..."
             ocrElements = emptyList()
             selectedElement = null
+            showEditSheet = false
             
             coroutineScope.launch(Dispatchers.IO) {
                 try {
@@ -155,8 +160,10 @@ fun EditorApp() {
                                     )
                                     scaledRect.contains(offset)
                                 }
-                                selectedElement = tapped
                                 if (tapped != null) {
+                                    selectedElement = tapped
+                                    editText = tapped.text
+                                    showEditSheet = true
                                     statusText = "Selected: ${tapped.text}"
                                 }
                             }
@@ -167,13 +174,11 @@ fun EditorApp() {
                             val scaledRect = scaleRectToFit(
                                 element.boundingBox, bmp.width, bmp.height, canvasSize
                             )
-                            // Blue Box Fill
                             drawRect(
                                 color = Color(0xFF38BDF8).copy(alpha = 0.3f),
                                 topLeft = Offset(scaledRect.left, scaledRect.top),
                                 size = Size(scaledRect.width, scaledRect.height)
                             )
-                            // Blue Box Border
                             drawRect(
                                 color = Color(0xFF38BDF8),
                                 topLeft = Offset(scaledRect.left, scaledRect.top),
@@ -190,6 +195,7 @@ fun EditorApp() {
                 imageBitmap = null; 
                 ocrElements = emptyList();
                 selectedElement = null;
+                showEditSheet = false;
                 statusText = "Choose an image to start."
             }) {
                 Text("Change Image")
@@ -200,9 +206,63 @@ fun EditorApp() {
             CircularProgressIndicator(color = Color.Cyan, modifier = Modifier.padding(top = 16.dp))
         }
     }
+
+    // Edit karne ka neeche wala popup panel
+    if (showEditSheet && selectedElement != null) {
+        ModalBottomSheet(
+            onDismissRequest = { showEditSheet = false },
+            containerColor = Color(0xFF141C2E)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp)
+            ) {
+                Text(
+                    text = "Replace Text",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = editText,
+                    onValueChange = { editText = it },
+                    label = { Text("New Text") },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = Color.Cyan,
+                        unfocusedBorderColor = Color.Gray
+                    )
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = { showEditSheet = false }) {
+                        Text("Cancel", color = Color.Gray)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            // Abhi bas panel band kar rahe hain. 
+                            // Inpainting aur text draw agle step me aayega.
+                            showEditSheet = false
+                            statusText = "Text to be applied: $editText"
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981))
+                    ) {
+                        Text("✓ Apply")
+                    }
+                }
+            }
+        }
+    }
 }
 
-// ML Kit OCR function
 fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
     val recognizer = TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
     val image = InputImage.fromBitmap(bitmap, 0)
@@ -212,7 +272,6 @@ fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
             val elements = mutableListOf<OcrElement>()
             for (block in visionText.textBlocks) {
                 for (line in block.lines) {
-                    // Android ka Rect Compose ke Rect me convert kiya
                     val bounds = line.boundingBox
                     if (line.text.isNotBlank() && bounds != null) {
                         val composeRect = Rect(
@@ -233,7 +292,6 @@ fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
         }
 }
 
-// Scale original image coordinates to Canvas coordinates
 fun scaleRectToFit(rect: Rect, imageWidth: Int, imageHeight: Int, canvasSize: Size): Rect {
     val imageRatio = imageWidth.toFloat() / imageHeight.toFloat()
     val canvasRatio = canvasSize.width / canvasSize.height

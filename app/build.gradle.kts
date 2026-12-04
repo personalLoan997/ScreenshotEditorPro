@@ -44,8 +44,11 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
-    implementation("com.google.mlkit:text-recognition:16.0.0")
+    
+    // ML Kit (Bundled version for Offline & Fast processing)
+    implementation("com.google.mlkit:text-recognition-bundled-common:16.0.0")
     implementation("com.google.mlkit:text-recognition-devanagari:16.0.0")
+    
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.7.3")
 }

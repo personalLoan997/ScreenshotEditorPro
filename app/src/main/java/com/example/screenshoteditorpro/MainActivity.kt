@@ -31,6 +31,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toSize // Ye import add kiya gaya hai
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
@@ -38,6 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+// Data class for OCR text and its bounding box
 data class OcrElement(
     val text: String,
     val boundingBox: Rect
@@ -165,11 +167,13 @@ fun EditorApp() {
                             val scaledRect = scaleRectToFit(
                                 element.boundingBox, bmp.width, bmp.height, canvasSize
                             )
+                            // Blue Box Fill
                             drawRect(
                                 color = Color(0xFF38BDF8).copy(alpha = 0.3f),
                                 topLeft = Offset(scaledRect.left, scaledRect.top),
                                 size = Size(scaledRect.width, scaledRect.height)
                             )
+                            // Blue Box Border
                             drawRect(
                                 color = Color(0xFF38BDF8),
                                 topLeft = Offset(scaledRect.left, scaledRect.top),
@@ -198,6 +202,7 @@ fun EditorApp() {
     }
 }
 
+// ML Kit OCR function
 fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
     val recognizer = TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
     val image = InputImage.fromBitmap(bitmap, 0)
@@ -207,8 +212,16 @@ fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
             val elements = mutableListOf<OcrElement>()
             for (block in visionText.textBlocks) {
                 for (line in block.lines) {
-                    if (line.text.isNotBlank() && line.boundingBox != null) {
-                        elements.add(OcrElement(line.text, line.boundingBox!!))
+                    // Android ka Rect Compose ke Rect me convert kiya
+                    val bounds = line.boundingBox
+                    if (line.text.isNotBlank() && bounds != null) {
+                        val composeRect = Rect(
+                            left = bounds.left.toFloat(),
+                            top = bounds.top.toFloat(),
+                            right = bounds.right.toFloat(),
+                            bottom = bounds.bottom.toFloat()
+                        )
+                        elements.add(OcrElement(line.text, composeRect))
                     }
                 }
             }
@@ -220,6 +233,7 @@ fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
         }
 }
 
+// Scale original image coordinates to Canvas coordinates
 fun scaleRectToFit(rect: Rect, imageWidth: Int, imageHeight: Int, canvasSize: Size): Rect {
     val imageRatio = imageWidth.toFloat() / imageHeight.toFloat()
     val canvasRatio = canvasSize.width / canvasSize.height

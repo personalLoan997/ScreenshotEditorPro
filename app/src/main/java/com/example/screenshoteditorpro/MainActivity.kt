@@ -134,10 +134,10 @@ data class TextEditConfig(
     val scaleX: Float = 1f,
     val offsetX: Float = 0f,
     val offsetY: Float = 0f,
-    val padLeft: Int = 10,
-    val padRight: Int = 10,
-    val padVertical: Int = 8,
-    val featherRadius: Int = 8,
+    val padLeft: Int = 6,
+    val padRight: Int = 6,
+    val padVertical: Int = 6,
+    val featherRadius: Int = 6,
     val alpha: Int = 255
 )
 
@@ -489,9 +489,9 @@ fun EditorApp() {
                                                     pushUndo(baseBmp)
                                                     val updated = baseBmp.copy(Bitmap.Config.ARGB_8888, true)
                                                     val c = Canvas(updated)
-                                                    val padX = max(8, (tapped.androidRect.height() * 0.10f).toInt()).coerceAtMost(20)
-                                                    val padY = max(6, (tapped.androidRect.height() * 0.10f).toInt()).coerceAtMost(16)
-                                                    val patch = createCoonsSeamlessPatch(updated, tapped.androidRect, padX, padY, padX, padY, 8)
+                                                    val padX = max(5, (tapped.androidRect.height() * 0.06f).toInt()).coerceAtMost(12)
+                                                    val padY = max(5, (tapped.androidRect.height() * 0.06f).toInt()).coerceAtMost(12)
+                                                    val patch = createCoonsSeamlessPatch(updated, tapped.androidRect, padX, padY, padX, padY, 6)
                                                     c.drawBitmap(patch.second, patch.first.left.toFloat(), patch.first.top.toFloat(), null)
                                                     imageBitmap = updated
                                                     ocrElements = ocrElements.filter { it != tapped }
@@ -613,7 +613,6 @@ fun EditorApp() {
                             val t = getFitTransform(activeBmp.width, activeBmp.height, canvasSize)
                             val currentSel = selectedElement
 
-                            // 1. LIVE OCR TEXT REPLACEMENT PREVIEW
                             if (currentSel != null) {
                                 drawIntoCanvas { canvas ->
                                     canvas.nativeCanvas.save()
@@ -633,7 +632,6 @@ fun EditorApp() {
                                 }
                             }
 
-                            // 2. LIVE DRAG PREVIEW
                             val ds = dragStartBmp
                             val dc = dragCurrentBmp
                             if (ds != null && dc != null) {
@@ -664,7 +662,6 @@ fun EditorApp() {
                                 }
                             }
 
-                            // 3. LIVE CROP OVERLAY
                             if (currentMode == MainToolMode.TRANSFORM && transformSubTab == 1) {
                                 val cl = activeBmp.width * (cropLeftPct / 100f)
                                 val cr = activeBmp.width * (1f - cropRightPct / 100f)
@@ -681,7 +678,6 @@ fun EditorApp() {
                                 }
                             }
 
-                            // 4. OCR BOXES
                             if (currentMode == MainToolMode.OCR && showBoxes && currentSel == null) {
                                 val boxColor = if (isRemoveMode) {
                                     androidx.compose.ui.graphics.Color(0xFFEF4444)
@@ -1301,7 +1297,6 @@ fun OcrEditPanel(
                     CompactSlider("Opacity: ${(editConfig.alpha * 100) / 255}%", editConfig.alpha.toFloat(), 50f..255f) { onConfigChange(editConfig.copy(alpha = it.toInt())) }
                 }
                 3 -> {
-                    // FULL RANGE LOCATION SLIDERS + 1PX NUDGE BUTTONS
                     CompactSlider("Move Left / Right (X): ${editConfig.offsetX.toInt()} px", editConfig.offsetX, -200f..200f) { onConfigChange(editConfig.copy(offsetX = it)) }
                     CompactSlider("Move Up / Down (Y): ${editConfig.offsetY.toInt()} px", editConfig.offsetY, -150f..150f) { onConfigChange(editConfig.copy(offsetY = it)) }
 
@@ -1770,7 +1765,6 @@ fun drawReplacementOnCanvas(
         if (config.hasShadow) setShadowLayer(4f, 1.5f, 1.5f, Color.argb(140, 0, 0, 0))
     }
 
-    // Exact original ink position anchor (taaki edit karte hi text khiske nahi)
     val textX = element.inkLeft.toFloat() + config.offsetX
     val textY = element.inkCenterY.toFloat() - (textPaint.descent() + textPaint.ascent()) / 2f + config.offsetY
     val measuredW = max(10f, textPaint.measureText(config.text))
@@ -1785,6 +1779,11 @@ fun drawReplacementOnCanvas(
     canvas.drawText(config.text, textX, textY, textPaint)
 }
 
+/**
+ * FIXED AUTO-STYLE DETECTOR:
+ * Dark background par sirf bright pixels ko text maanta hai (bahar ke pure black pixels ko ignore karta hai),
+ * isliye kabhi galti se Black-to-White gradient nahi banega!
+ */
 fun detectOriginalStyle(bitmap: Bitmap, bounds: Rect, originalText: String): TextEditConfig {
     val w = bitmap.width; val h = bitmap.height
     val left = max(0, bounds.left); val top = max(0, bounds.top)
@@ -1793,11 +1792,13 @@ fun detectOriginalStyle(bitmap: Bitmap, bounds: Rect, originalText: String): Tex
 
     val edgePixels = mutableListOf<Int>()
     for (x in left..right step max(1, boxW / 10)) {
-        if (top - 5 >= 0) edgePixels.add(bitmap.getPixel(x, top - 5))
-        if (bottom + 5 < h) edgePixels.add(bitmap.getPixel(x, bottom + 5))
+        if (top - 4 >= 0) edgePixels.add(bitmap.getPixel(x, top - 4))
+        if (bottom + 4 < h) edgePixels.add(bitmap.getPixel(x, bottom + 4))
     }
     val bgColor = if (edgePixels.isNotEmpty()) edgePixels[edgePixels.size / 2] else Color.BLACK
     val bgR = Color.red(bgColor); val bgG = Color.green(bgColor); val bgB = Color.blue(bgColor)
+    val bgLum = Color.luminance(bgColor)
+    val isDarkBg = bgLum < 0.5f
 
     var lR = 0L; var lG = 0L; var lB = 0L; var lCount = 0
     var rR = 0L; var rG = 0L; var rB = 0L; var rCount = 0
@@ -1810,7 +1811,11 @@ fun detectOriginalStyle(bitmap: Bitmap, bounds: Rect, originalText: String): Tex
             val px = bitmap.getPixel(x, y)
             totalSampled++
             val diff = abs(Color.red(px) - bgR) + abs(Color.green(px) - bgG) + abs(Color.blue(px) - bgB)
-            if (diff > 55) {
+            val pxLum = Color.luminance(px)
+            // Dark bg par text bright hona chahiye; light bg par text dark hona chahiye
+            val validTextTone = if (isDarkBg) pxLum > bgLum + 0.12f else pxLum < bgLum - 0.12f
+
+            if (diff > 65 && validTextTone) {
                 totalTextPx++
                 if (x <= leftLimit) { lR += Color.red(px); lG += Color.green(px); lB += Color.blue(px); lCount++ }
                 if (x >= rightStart) { rR += Color.red(px); rG += Color.green(px); rB += Color.blue(px); rCount++ }
@@ -1818,10 +1823,13 @@ fun detectOriginalStyle(bitmap: Bitmap, bounds: Rect, originalText: String): Tex
         }
     }
 
-    val fallback = if (Color.luminance(bgColor) < 0.5f) Color.WHITE else Color.BLACK
+    val fallback = if (isDarkBg) Color.WHITE else Color.BLACK
     val startColor = if (lCount > 4) Color.rgb((lR / lCount).toInt(), (lG / lCount).toInt(), (lB / lCount).toInt()) else fallback
     val endColor = if (rCount > 4) Color.rgb((rR / rCount).toInt(), (rG / rCount).toInt(), (rB / rCount).toInt()) else startColor
-    val isGradient = (abs(Color.red(startColor) - Color.red(endColor)) + abs(Color.green(startColor) - Color.green(endColor)) + abs(Color.blue(startColor) - Color.blue(endColor))) > 45
+    val gradDiff = abs(Color.red(startColor) - Color.red(endColor)) +
+            abs(Color.green(startColor) - Color.green(endColor)) +
+            abs(Color.blue(startColor) - Color.blue(endColor))
+    val isGradient = gradDiff > 75
 
     val inkRatio = if (totalSampled > 0) totalTextPx.toFloat() / totalSampled.toFloat() else 0f
     val detectedWeight = when { inkRatio > 0.42f -> 700; inkRatio > 0.34f -> 500; else -> 400 }
@@ -1837,10 +1845,10 @@ fun detectOriginalStyle(bitmap: Bitmap, bounds: Rect, originalText: String): Tex
         text = originalText, bgColor = bgColor, useSeamlessBg = true,
         textColorStart = startColor, textColorEnd = endColor, useGradientText = isGradient,
         textSize = bestSize.coerceIn(12f, 220f), fontWeight = detectedWeight,
-        padLeft = max(8, (bounds.height() * 0.10f).toInt()).coerceAtMost(20),
-        padRight = max(8, (bounds.height() * 0.10f).toInt()).coerceAtMost(20),
-        padVertical = max(6, (bounds.height() * 0.10f).toInt()).coerceAtMost(16),
-        featherRadius = 8
+        padLeft = max(4, (bounds.height() * 0.06f).toInt()).coerceAtMost(12),
+        padRight = max(4, (bounds.height() * 0.06f).toInt()).coerceAtMost(12),
+        padVertical = max(4, (bounds.height() * 0.06f).toInt()).coerceAtMost(12),
+        featherRadius = 6
     )
 }
 
@@ -1887,12 +1895,10 @@ fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
                         val unionRect = Rect(baseBounds)
                         for (word in line.elements) word.boundingBox?.let { unionRect.union(it) }
 
-                        // 1. Auto-fix ₹ misread as 'र' or 'र्'
                         var fixedText = line.text
                             .replace(Regex("^(र|र्|रू)\\s*(?=\\d)"), "₹")
                             .replace(Regex("\\s(र|र्)\\s*(?=\\d)"), " ₹")
 
-                        // 2. Check for missed ₹ symbol to the left of numbers
                         if (fixedText.first().isDigit() && !fixedText.startsWith("₹")) {
                             val missedSymbolW = detectMissedLeftSymbolWidth(bitmap, unionRect)
                             if (missedSymbolW > 0) {
@@ -1901,12 +1907,10 @@ fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
                             }
                         }
 
-                        // 3. PIXEL-ACCURATE INK EXPANDER: Bade/bold text ke bahar nikle hue pixels ko 100% cover kare
                         val tightInkRect = expandRectToCoverInk(bitmap, unionRect)
 
-                        // Visual safety margin for clean blue selection box
-                        val boxPadX = max(5, (tightInkRect.height() * 0.08f).toInt()).coerceAtMost(14)
-                        val boxPadY = max(4, (tightInkRect.height() * 0.06f).toInt()).coerceAtMost(10)
+                        val boxPadX = max(4, (tightInkRect.height() * 0.06f).toInt()).coerceAtMost(10)
+                        val boxPadY = max(3, (tightInkRect.height() * 0.05f).toInt()).coerceAtMost(8)
                         val finalBoxRect = Rect(
                             max(0, tightInkRect.left - boxPadX),
                             max(0, tightInkRect.top - boxPadY),
@@ -1934,8 +1938,8 @@ fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
 }
 
 /**
- * ML Kit ke box ke bahar agar bade/bold letters ke pixels nikle hue hain,
- * toh charo taraf scan karke box ko exact ink edges tak expand karta hai.
+ * BORDER-SAFE INK EXPANDER:
+ * Dark bubble / card ke bahar wale black background ko kabhi text nahi maanta.
  */
 fun expandRectToCoverInk(bitmap: Bitmap, base: Rect): Rect {
     val w = bitmap.width
@@ -1943,16 +1947,20 @@ fun expandRectToCoverInk(bitmap: Bitmap, base: Rect): Rect {
     val boxH = max(10, base.height())
 
     val sampleX = base.centerX().coerceIn(0, w - 1)
-    val bgTop = bitmap.getPixel(sampleX, max(0, base.top - 5))
-    val bgBot = bitmap.getPixel(sampleX, min(h - 1, base.bottom + 5))
+    val bgTop = bitmap.getPixel(sampleX, max(0, base.top - 4))
+    val bgBot = bitmap.getPixel(sampleX, min(h - 1, base.bottom + 4))
     val bgR = (Color.red(bgTop) + Color.red(bgBot)) / 2
     val bgG = (Color.green(bgTop) + Color.green(bgBot)) / 2
     val bgB = (Color.blue(bgTop) + Color.blue(bgBot)) / 2
+    val bgLum = Color.luminance(Color.rgb(bgR, bgG, bgB))
+    val isDarkBg = bgLum < 0.5f
 
     fun isInk(x: Int, y: Int): Boolean {
         val px = bitmap.getPixel(x.coerceIn(0, w - 1), y.coerceIn(0, h - 1))
         val diff = abs(Color.red(px) - bgR) + abs(Color.green(px) - bgG) + abs(Color.blue(px) - bgB)
-        return diff > 65
+        val pxLum = Color.luminance(px)
+        val validTone = if (isDarkBg) pxLum > bgLum + 0.12f else pxLum < bgLum - 0.12f
+        return diff > 65 && validTone
     }
 
     var l = base.left.coerceIn(0, w - 1)
@@ -1960,39 +1968,36 @@ fun expandRectToCoverInk(bitmap: Bitmap, base: Rect): Rect {
     var t = base.top.coerceIn(0, h - 1)
     var b = base.bottom.coerceIn(0, h - 1)
 
-    val maxExpandX = min(60, (boxH * 0.45f).toInt())
-    val maxExpandY = min(35, (boxH * 0.25f).toInt())
+    val maxExpandX = min(50, (boxH * 0.40f).toInt())
+    val maxExpandY = min(30, (boxH * 0.22f).toInt())
 
-    // Expand Left while ink touches left edge
     var step = 0
     while (l > 0 && step < maxExpandX) {
-        var found = false
-        for (y in t..b step 2) if (isInk(l - 1, y)) { found = true; break }
-        if (found) { l--; step++ } else break
+        var inkCnt = 0; var totalCnt = 0
+        for (y in t..b step 2) { totalCnt++; if (isInk(l - 1, y)) inkCnt++ }
+        // Agar >85% column solid hai toh woh card border hai, text nahi
+        if (inkCnt > 0 && inkCnt < (totalCnt * 0.85f)) { l--; step++ } else break
     }
 
-    // Expand Right while ink touches right edge
     step = 0
     while (r < w - 1 && step < maxExpandX) {
-        var found = false
-        for (y in t..b step 2) if (isInk(r + 1, y)) { found = true; break }
-        if (found) { r++; step++ } else break
+        var inkCnt = 0; var totalCnt = 0
+        for (y in t..b step 2) { totalCnt++; if (isInk(r + 1, y)) inkCnt++ }
+        if (inkCnt > 0 && inkCnt < (totalCnt * 0.85f)) { r++; step++ } else break
     }
 
-    // Expand Top while ink touches top edge
     step = 0
     while (t > 0 && step < maxExpandY) {
-        var found = false
-        for (x in l..r step 2) if (isInk(x, t - 1)) { found = true; break }
-        if (found) { t--; step++ } else break
+        var inkCnt = 0; var totalCnt = 0
+        for (x in l..r step 2) { totalCnt++; if (isInk(x, t - 1)) inkCnt++ }
+        if (inkCnt > 0 && inkCnt < (totalCnt * 0.85f)) { t--; step++ } else break
     }
 
-    // Expand Bottom while ink touches bottom edge
     step = 0
     while (b < h - 1 && step < maxExpandY) {
-        var found = false
-        for (x in l..r step 2) if (isInk(x, b + 1)) { found = true; break }
-        if (found) { b++; step++ } else break
+        var inkCnt = 0; var totalCnt = 0
+        for (x in l..r step 2) { totalCnt++; if (isInk(x, b + 1)) inkCnt++ }
+        if (inkCnt > 0 && inkCnt < (totalCnt * 0.85f)) { b++; step++ } else break
     }
 
     return Rect(l, t, r, b)
@@ -2009,8 +2014,10 @@ fun detectMissedLeftSymbolWidth(bitmap: Bitmap, rect: Rect): Int {
     val bgR = Color.red(bgTop)
     val bgG = Color.green(bgTop)
     val bgB = Color.blue(bgTop)
+    val bgLum = Color.luminance(bgTop)
+    val isDarkBg = bgLum < 0.5f
 
-    val maxScan = min(rect.left, (boxH * 1.15f).toInt())
+    val maxScan = min(rect.left, (boxH * 1.05f).toInt())
     var inkCols = 0
     var furthestDist = 0
     var emptyStreakAfterInk = 0
@@ -2018,11 +2025,18 @@ fun detectMissedLeftSymbolWidth(bitmap: Bitmap, rect: Rect): Int {
     for (dist in 2..maxScan) {
         val x = rect.left - dist
         var colInk = 0
+        var totalRows = 0
         for (y in rect.top..rect.bottom step 2) {
+            totalRows++
             val px = bitmap.getPixel(x, y.coerceIn(0, h - 1))
             val diff = abs(Color.red(px) - bgR) + abs(Color.green(px) - bgG) + abs(Color.blue(px) - bgB)
-            if (diff > 65) colInk++
+            val pxLum = Color.luminance(px)
+            val validTone = if (isDarkBg) pxLum > bgLum + 0.12f else pxLum < bgLum - 0.12f
+            if (diff > 65 && validTone) colInk++
         }
+
+        // Solid wall / card border hit hone par turant ruk jao
+        if (totalRows > 0 && colInk >= totalRows * 0.85f) break
 
         if (colInk >= 2) {
             inkCols++
@@ -2030,7 +2044,7 @@ fun detectMissedLeftSymbolWidth(bitmap: Bitmap, rect: Rect): Int {
             emptyStreakAfterInk = 0
         } else if (inkCols > 0) {
             emptyStreakAfterInk++
-            if (emptyStreakAfterInk > max(4, (boxH * 0.18f).toInt())) break
+            if (emptyStreakAfterInk > max(4, (boxH * 0.16f).toInt())) break
         }
     }
 

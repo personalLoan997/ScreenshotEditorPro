@@ -106,7 +106,9 @@ enum class PrivacySubTool(val label: String) {
 
 data class OcrElement(
     val text: String,
-    val androidRect: Rect
+    val androidRect: Rect,
+    val inkLeft: Int = androidRect.left,
+    val inkCenterY: Int = androidRect.centerY()
 )
 
 data class EditorSnapshot(
@@ -132,9 +134,9 @@ data class TextEditConfig(
     val scaleX: Float = 1f,
     val offsetX: Float = 0f,
     val offsetY: Float = 0f,
-    val padLeft: Int = 12,
-    val padRight: Int = 12,
-    val padVertical: Int = 10,
+    val padLeft: Int = 10,
+    val padRight: Int = 10,
+    val padVertical: Int = 8,
     val featherRadius: Int = 8,
     val alpha: Int = 255
 )
@@ -160,7 +162,6 @@ fun EditorApp() {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    // Core Image & History States
     var originalBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var imageBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var undoStack by remember { mutableStateOf<List<EditorSnapshot>>(emptyList()) }
@@ -174,18 +175,15 @@ fun EditorApp() {
     var showBoxes by remember { mutableStateOf(true) }
     var zoomLevel by remember { mutableStateOf(1f) }
 
-    // Navigation & Modes
     var currentMode by remember { mutableStateOf(MainToolMode.OCR) }
     var isRemoveMode by remember { mutableStateOf(false) }
 
-    // OCR Edit States
     var selectedElement by remember { mutableStateOf<OcrElement?>(null) }
     var editConfig by remember { mutableStateOf(TextEditConfig()) }
     var ocrTab by remember { mutableStateOf(0) }
     var customTypeface by remember { mutableStateOf<Typeface?>(null) }
     var customFontName by remember { mutableStateOf("Load .ttf") }
 
-    // Draw & Privacy States
     var drawTool by remember { mutableStateOf(DrawSubTool.PEN) }
     var privacyTool by remember { mutableStateOf(PrivacySubTool.PIXELATE) }
     var drawColor by remember { mutableStateOf(Color.parseColor("#EF4444")) }
@@ -193,12 +191,10 @@ fun EditorApp() {
     var privacyStrength by remember { mutableStateOf(18) }
     var stepCounter by remember { mutableStateOf(1) }
 
-    // Live Drag Gesture States (in Bitmap Coordinates)
     var dragStartBmp by remember { mutableStateOf<Offset?>(null) }
     var dragCurrentBmp by remember { mutableStateOf<Offset?>(null) }
     var freehandPointsBmp by remember { mutableStateOf<List<Offset>>(emptyList()) }
 
-    // Add New Text & Watermark States
     var newTextInput by remember { mutableStateOf("Sample Text") }
     var newTextSize by remember { mutableStateOf(52f) }
     var newTextBold by remember { mutableStateOf(true) }
@@ -206,14 +202,12 @@ fun EditorApp() {
     var watermarkMode by remember { mutableStateOf(false) }
     var watermarkOpacity by remember { mutableStateOf(70) }
 
-    // Adjust & Filter States
     var brightness by remember { mutableStateOf(0f) }
     var contrast by remember { mutableStateOf(1f) }
     var saturation by remember { mutableStateOf(1f) }
     var selectedFilter by remember { mutableStateOf("NONE") }
 
-    // Crop & Frame States
-    var transformSubTab by remember { mutableStateOf(0) } // 0: Rotate/Flip, 1: Crop, 2: Frame
+    var transformSubTab by remember { mutableStateOf(0) }
     var cropLeftPct by remember { mutableStateOf(0f) }
     var cropRightPct by remember { mutableStateOf(0f) }
     var cropTopPct by remember { mutableStateOf(0f) }
@@ -222,7 +216,6 @@ fun EditorApp() {
     var frameCornerRadius by remember { mutableStateOf(32f) }
     var frameThemeIdx by remember { mutableStateOf(0) }
 
-    // Export Dialog
     var showExportDialog by remember { mutableStateOf(false) }
 
     fun pushUndo(currentBmp: Bitmap) {
@@ -231,7 +224,6 @@ fun EditorApp() {
         redoStack = emptyList()
     }
 
-    // Cache Coons Seamless Patch for OCR Edit
     val bgPatchPair = remember(
         imageBitmap,
         selectedElement,
@@ -258,7 +250,6 @@ fun EditorApp() {
         }
     }
 
-    // Live Adjusted Preview Bitmap (Only calculated when in ADJUST mode)
     val adjustedPreviewBitmap = remember(imageBitmap, currentMode, brightness, contrast, saturation, selectedFilter) {
         val bmp = imageBitmap
         if (bmp != null && currentMode == MainToolMode.ADJUST &&
@@ -477,7 +468,6 @@ fun EditorApp() {
                     ComposeCanvas(
                         modifier = Modifier
                             .fillMaxSize()
-                            // TAP GESTURES
                             .pointerInput(
                                 currentMode, isRemoveMode, drawTool, drawColor, drawStrokeWidth,
                                 stepCounter, newTextInput, newTextSize, newTextBold, newTextWithBg,
@@ -499,8 +489,8 @@ fun EditorApp() {
                                                     pushUndo(baseBmp)
                                                     val updated = baseBmp.copy(Bitmap.Config.ARGB_8888, true)
                                                     val c = Canvas(updated)
-                                                    val padX = max(10, (tapped.androidRect.height() * 0.14f).toInt()).coerceAtMost(24)
-                                                    val padY = max(8, (tapped.androidRect.height() * 0.12f).toInt()).coerceAtMost(18)
+                                                    val padX = max(8, (tapped.androidRect.height() * 0.10f).toInt()).coerceAtMost(20)
+                                                    val padY = max(6, (tapped.androidRect.height() * 0.10f).toInt()).coerceAtMost(16)
                                                     val patch = createCoonsSeamlessPatch(updated, tapped.androidRect, padX, padY, padX, padY, 8)
                                                     c.drawBitmap(patch.second, patch.first.left.toFloat(), patch.first.top.toFloat(), null)
                                                     imageBitmap = updated
@@ -549,7 +539,6 @@ fun EditorApp() {
                                     }
                                 }
                             }
-                            // DRAG GESTURES
                             .pointerInput(
                                 isDragMode, currentMode, drawTool, privacyTool,
                                 drawColor, drawStrokeWidth, privacyStrength, canvasSize, baseBmp
@@ -634,7 +623,7 @@ fun EditorApp() {
                                         canvas = canvas.nativeCanvas,
                                         bitmapWidth = activeBmp.width,
                                         bitmapHeight = activeBmp.height,
-                                        bounds = currentSel.androidRect,
+                                        element = currentSel,
                                         config = editConfig,
                                         seamlessPatch = bgPatchPair,
                                         customTypeface = customTypeface,
@@ -732,7 +721,7 @@ fun EditorApp() {
                         val sel = selectedElement!!
                         pushUndo(baseBmp)
                         val updated = baseBmp.copy(Bitmap.Config.ARGB_8888, true)
-                        drawReplacementOnCanvas(Canvas(updated), updated.width, updated.height, sel.androidRect, editConfig, bgPatchPair, customTypeface, true)
+                        drawReplacementOnCanvas(Canvas(updated), updated.width, updated.height, sel, editConfig, bgPatchPair, customTypeface, true)
                         imageBitmap = updated
                         ocrElements = ocrElements.filter { it != sel }
                         selectedElement = null
@@ -748,7 +737,7 @@ fun EditorApp() {
                         val sel = selectedElement!!
                         pushUndo(baseBmp)
                         val updated = baseBmp.copy(Bitmap.Config.ARGB_8888, true)
-                        drawReplacementOnCanvas(Canvas(updated), updated.width, updated.height, sel.androidRect, editConfig, bgPatchPair, customTypeface, false)
+                        drawReplacementOnCanvas(Canvas(updated), updated.width, updated.height, sel, editConfig, bgPatchPair, customTypeface, false)
                         imageBitmap = updated
                         ocrElements = ocrElements.map { if (it == sel) it.copy(text = editConfig.text) else it }
                         selectedElement = null
@@ -1312,12 +1301,46 @@ fun OcrEditPanel(
                     CompactSlider("Opacity: ${(editConfig.alpha * 100) / 255}%", editConfig.alpha.toFloat(), 50f..255f) { onConfigChange(editConfig.copy(alpha = it.toInt())) }
                 }
                 3 -> {
+                    // FULL RANGE LOCATION SLIDERS + 1PX NUDGE BUTTONS
+                    CompactSlider("Move Left / Right (X): ${editConfig.offsetX.toInt()} px", editConfig.offsetX, -200f..200f) { onConfigChange(editConfig.copy(offsetX = it)) }
+                    CompactSlider("Move Up / Down (Y): ${editConfig.offsetY.toInt()} px", editConfig.offsetY, -150f..150f) { onConfigChange(editConfig.copy(offsetY = it)) }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = { onConfigChange(editConfig.copy(offsetX = (editConfig.offsetX - 1f).coerceIn(-200f, 200f))) },
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.weight(1f).height(30.dp)
+                        ) { Text("◀ -1", fontSize = 11.sp) }
+                        FilledTonalButton(
+                            onClick = { onConfigChange(editConfig.copy(offsetX = (editConfig.offsetX + 1f).coerceIn(-200f, 200f))) },
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.weight(1f).height(30.dp)
+                        ) { Text("▶ +1", fontSize = 11.sp) }
+                        FilledTonalButton(
+                            onClick = { onConfigChange(editConfig.copy(offsetY = (editConfig.offsetY - 1f).coerceIn(-150f, 150f))) },
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.weight(1f).height(30.dp)
+                        ) { Text("▲ -1", fontSize = 11.sp) }
+                        FilledTonalButton(
+                            onClick = { onConfigChange(editConfig.copy(offsetY = (editConfig.offsetY + 1f).coerceIn(-150f, 150f))) },
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.weight(1f).height(30.dp)
+                        ) { Text("▼ +1", fontSize = 11.sp) }
+                        TextButton(
+                            onClick = { onConfigChange(editConfig.copy(offsetX = 0f, offsetY = 0f)) },
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier.weight(1f).height(30.dp)
+                        ) { Text("Reset", fontSize = 11.sp) }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
                     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Zero-Seam Coons BG", color = androidx.compose.ui.graphics.Color.White, fontSize = 12.sp)
                         Switch(checked = editConfig.useSeamlessBg, onCheckedChange = { onConfigChange(editConfig.copy(useSeamlessBg = it)) })
                     }
-                    CompactSlider("Move X: ${editConfig.offsetX.toInt()} px", editConfig.offsetX, -50f..50f) { onConfigChange(editConfig.copy(offsetX = it)) }
-                    CompactSlider("Move Y: ${editConfig.offsetY.toInt()} px", editConfig.offsetY, -40f..40f) { onConfigChange(editConfig.copy(offsetY = it)) }
                     CompactSlider("Edge Softness: ${editConfig.featherRadius} px", editConfig.featherRadius.toFloat(), 0f..24f) { onConfigChange(editConfig.copy(featherRadius = it.toInt())) }
                     CompactSlider("Erase Left: ${editConfig.padLeft} px", editConfig.padLeft.toFloat(), 0f..50f) { onConfigChange(editConfig.copy(padLeft = it.toInt())) }
                     CompactSlider("Erase Right: ${editConfig.padRight} px", editConfig.padRight.toFloat(), 0f..50f) { onConfigChange(editConfig.copy(padRight = it.toInt())) }
@@ -1711,12 +1734,13 @@ fun drawReplacementOnCanvas(
     canvas: Canvas,
     bitmapWidth: Int,
     bitmapHeight: Int,
-    bounds: Rect,
+    element: OcrElement,
     config: TextEditConfig,
     seamlessPatch: Pair<Rect, Bitmap>?,
     customTypeface: Typeface?,
     eraseOnly: Boolean
 ) {
+    val bounds = element.androidRect
     if (config.useSeamlessBg && seamlessPatch != null) {
         canvas.drawBitmap(seamlessPatch.second, seamlessPatch.first.left.toFloat(), seamlessPatch.first.top.toFloat(), null)
     } else {
@@ -1746,8 +1770,9 @@ fun drawReplacementOnCanvas(
         if (config.hasShadow) setShadowLayer(4f, 1.5f, 1.5f, Color.argb(140, 0, 0, 0))
     }
 
-    val textX = bounds.left.toFloat() + config.offsetX
-    val textY = bounds.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f + config.offsetY
+    // Exact original ink position anchor (taaki edit karte hi text khiske nahi)
+    val textX = element.inkLeft.toFloat() + config.offsetX
+    val textY = element.inkCenterY.toFloat() - (textPaint.descent() + textPaint.ascent()) / 2f + config.offsetY
     val measuredW = max(10f, textPaint.measureText(config.text))
 
     if (config.useGradientText) {
@@ -1802,19 +1827,19 @@ fun detectOriginalStyle(bitmap: Bitmap, bounds: Rect, originalText: String): Tex
     val detectedWeight = when { inkRatio > 0.42f -> 700; inkRatio > 0.34f -> 500; else -> 400 }
 
     val testPaint = Paint().apply { isAntiAlias = true; typeface = Typeface.SANS_SERIF }
-    var bestSize = bounds.height().toFloat() * 0.80f
+    var bestSize = bounds.height().toFloat() * 0.78f
     val measuredBounds = Rect()
     testPaint.textSize = bestSize
     testPaint.getTextBounds(originalText, 0, originalText.length, measuredBounds)
-    if (measuredBounds.height() > 0) bestSize *= (bounds.height().toFloat() / measuredBounds.height().toFloat()) * 0.85f
+    if (measuredBounds.height() > 0) bestSize *= (bounds.height().toFloat() / measuredBounds.height().toFloat()) * 0.82f
 
     return TextEditConfig(
         text = originalText, bgColor = bgColor, useSeamlessBg = true,
         textColorStart = startColor, textColorEnd = endColor, useGradientText = isGradient,
         textSize = bestSize.coerceIn(12f, 220f), fontWeight = detectedWeight,
-        padLeft = max(10, (bounds.height() * 0.14f).toInt()).coerceAtMost(24),
-        padRight = max(10, (bounds.height() * 0.14f).toInt()).coerceAtMost(24),
-        padVertical = max(8, (bounds.height() * 0.12f).toInt()).coerceAtMost(18),
+        padLeft = max(8, (bounds.height() * 0.10f).toInt()).coerceAtMost(20),
+        padRight = max(8, (bounds.height() * 0.10f).toInt()).coerceAtMost(20),
+        padVertical = max(6, (bounds.height() * 0.10f).toInt()).coerceAtMost(16),
         featherRadius = 8
     )
 }
@@ -1862,35 +1887,39 @@ fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
                         val unionRect = Rect(baseBounds)
                         for (word in line.elements) word.boundingBox?.let { unionRect.union(it) }
 
-                        // 1. Auto-fix: Devanagari OCR aksar ₹ ko 'र' ya 'र्' padh leta hai
+                        // 1. Auto-fix ₹ misread as 'र' or 'र्'
                         var fixedText = line.text
                             .replace(Regex("^(र|र्|रू)\\s*(?=\\d)"), "₹")
                             .replace(Regex("\\s(र|र्)\\s*(?=\\d)"), " ₹")
 
-                        val h = unionRect.height()
-                        var padLeft = max(6, (h * 0.14f).toInt())
-                        val padRight = max(6, (h * 0.14f).toInt())
-                        val padY = max(4, (h * 0.08f).toInt())
-
-                        // 2. Agar OCR ne ₹ bilkul skip kar diya aur sirf number uthaya,
-                        // toh left side ke pixels check karke ₹ ko box mein shamil karo
+                        // 2. Check for missed ₹ symbol to the left of numbers
                         if (fixedText.first().isDigit() && !fixedText.startsWith("₹")) {
                             val missedSymbolW = detectMissedLeftSymbolWidth(bitmap, unionRect)
                             if (missedSymbolW > 0) {
-                                padLeft = missedSymbolW + max(6, (h * 0.12f).toInt())
+                                unionRect.left = max(0, unionRect.left - missedSymbolW - 4)
                                 fixedText = "₹$fixedText"
                             }
                         }
 
+                        // 3. PIXEL-ACCURATE INK EXPANDER: Bade/bold text ke bahar nikle hue pixels ko 100% cover kare
+                        val tightInkRect = expandRectToCoverInk(bitmap, unionRect)
+
+                        // Visual safety margin for clean blue selection box
+                        val boxPadX = max(5, (tightInkRect.height() * 0.08f).toInt()).coerceAtMost(14)
+                        val boxPadY = max(4, (tightInkRect.height() * 0.06f).toInt()).coerceAtMost(10)
+                        val finalBoxRect = Rect(
+                            max(0, tightInkRect.left - boxPadX),
+                            max(0, tightInkRect.top - boxPadY),
+                            min(bitmap.width, tightInkRect.right + boxPadX),
+                            min(bitmap.height, tightInkRect.bottom + boxPadY)
+                        )
+
                         elements.add(
                             OcrElement(
-                                fixedText,
-                                Rect(
-                                    max(0, unionRect.left - padLeft),
-                                    max(0, unionRect.top - padY),
-                                    min(bitmap.width, unionRect.right + padRight),
-                                    min(bitmap.height, unionRect.bottom + padY)
-                                )
+                                text = fixedText,
+                                androidRect = finalBoxRect,
+                                inkLeft = tightInkRect.left,
+                                inkCenterY = tightInkRect.centerY()
                             )
                         )
                     }
@@ -1905,9 +1934,70 @@ fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
 }
 
 /**
- * Number ke left side mein agar koi unrecognized ₹ symbol hai,
- * toh uske pixels detect karke uski exact width return karta hai.
+ * ML Kit ke box ke bahar agar bade/bold letters ke pixels nikle hue hain,
+ * toh charo taraf scan karke box ko exact ink edges tak expand karta hai.
  */
+fun expandRectToCoverInk(bitmap: Bitmap, base: Rect): Rect {
+    val w = bitmap.width
+    val h = bitmap.height
+    val boxH = max(10, base.height())
+
+    val sampleX = base.centerX().coerceIn(0, w - 1)
+    val bgTop = bitmap.getPixel(sampleX, max(0, base.top - 5))
+    val bgBot = bitmap.getPixel(sampleX, min(h - 1, base.bottom + 5))
+    val bgR = (Color.red(bgTop) + Color.red(bgBot)) / 2
+    val bgG = (Color.green(bgTop) + Color.green(bgBot)) / 2
+    val bgB = (Color.blue(bgTop) + Color.blue(bgBot)) / 2
+
+    fun isInk(x: Int, y: Int): Boolean {
+        val px = bitmap.getPixel(x.coerceIn(0, w - 1), y.coerceIn(0, h - 1))
+        val diff = abs(Color.red(px) - bgR) + abs(Color.green(px) - bgG) + abs(Color.blue(px) - bgB)
+        return diff > 65
+    }
+
+    var l = base.left.coerceIn(0, w - 1)
+    var r = base.right.coerceIn(0, w - 1)
+    var t = base.top.coerceIn(0, h - 1)
+    var b = base.bottom.coerceIn(0, h - 1)
+
+    val maxExpandX = min(60, (boxH * 0.45f).toInt())
+    val maxExpandY = min(35, (boxH * 0.25f).toInt())
+
+    // Expand Left while ink touches left edge
+    var step = 0
+    while (l > 0 && step < maxExpandX) {
+        var found = false
+        for (y in t..b step 2) if (isInk(l - 1, y)) { found = true; break }
+        if (found) { l--; step++ } else break
+    }
+
+    // Expand Right while ink touches right edge
+    step = 0
+    while (r < w - 1 && step < maxExpandX) {
+        var found = false
+        for (y in t..b step 2) if (isInk(r + 1, y)) { found = true; break }
+        if (found) { r++; step++ } else break
+    }
+
+    // Expand Top while ink touches top edge
+    step = 0
+    while (t > 0 && step < maxExpandY) {
+        var found = false
+        for (x in l..r step 2) if (isInk(x, t - 1)) { found = true; break }
+        if (found) { t--; step++ } else break
+    }
+
+    // Expand Bottom while ink touches bottom edge
+    step = 0
+    while (b < h - 1 && step < maxExpandY) {
+        var found = false
+        for (x in l..r step 2) if (isInk(x, b + 1)) { found = true; break }
+        if (found) { b++; step++ } else break
+    }
+
+    return Rect(l, t, r, b)
+}
+
 fun detectMissedLeftSymbolWidth(bitmap: Bitmap, rect: Rect): Int {
     val w = bitmap.width
     val h = bitmap.height

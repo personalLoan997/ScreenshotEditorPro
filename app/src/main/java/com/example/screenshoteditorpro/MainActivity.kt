@@ -5,8 +5,10 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ImageDecoder
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -25,6 +27,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -36,11 +39,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -50,13 +55,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.toSize
-import androidx.compose.foundation.gestures.detectTapGestures
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.OutputStream
 import kotlin.math.abs
 import kotlin.math.max
@@ -69,18 +74,25 @@ data class OcrElement(
 
 data class TextEditConfig(
     val text: String = "",
-    val bgColor: Int = Color.WHITE,
-    val textColor: Int = Color.BLACK,
+    val bgColor: Int = Color.BLACK,
+    val useSeamlessBg: Boolean = true,
+    val textColorStart: Int = Color.WHITE,
+    val textColorEnd: Int = Color.WHITE,
+    val useGradientText: Boolean = false,
     val textSize: Float = 40f,
-    val fontWeight: Int = 400, // 300=Light, 400=Regular, 500=Medium, 600=SemiBold, 700=Bold, 900=Black
+    val fontWeight: Int = 400, // 300..900
+    val strokeWidth: Float = 0f, // Micro-thickness 0..4px
     val isItalic: Boolean = false,
     val isUnderline: Boolean = false,
-    val fontFamily: String = "sans-serif",
+    val hasShadow: Boolean = false,
+    val fontFamily: String = "SANS", // SANS, MONO, SERIF, CONDENSED, CASUAL, CURSIVE, CUSTOM
     val letterSpacing: Float = 0f,
     val scaleX: Float = 1f,
     val offsetX: Float = 0f,
     val offsetY: Float = 0f,
-    val erasePadding: Int = 3,
+    val padLeft: Int = 8,
+    val padRight: Int = 8,
+    val padVertical: Int = 6,
     val alpha: Int = 255
 )
 
@@ -115,7 +127,35 @@ fun EditorApp() {
 
     var selectedElement by remember { mutableStateOf<OcrElement?>(null) }
     var editConfig by remember { mutableStateOf(TextEditConfig()) }
-    var activeTab by remember { mutableStateOf(0) } // 0: Font, 1: Style, 2: Position/Color
+    var activeTab by remember { mutableStateOf(0) } // 0: Font, 1: Style, 2: Color, 3: Pos/BG
+    var zoomLevel by remember { mutableStateOf(1f) } // 1f, 2f, 3f
+    var customTypeface by remember { mutableStateOf<Typeface?>(null) }
+    var customFontName by remember { mutableStateOf("Load .ttf") }
+
+    // Cache seamless background patch so live preview runs at 60fps
+    val bgPatchPair = remember(
+        imageBitmap,
+        selectedElement,
+        editConfig.useSeamlessBg,
+        editConfig.padLeft,
+        editConfig.padRight,
+        editConfig.padVertical
+    ) {
+        val bmp = imageBitmap
+        val sel = selectedElement
+        if (bmp != null && sel != null && editConfig.useSeamlessBg) {
+            createSeamlessBackgroundPatch(
+                original = bmp,
+                bounds = sel.androidRect,
+                padLeft = editConfig.padLeft,
+                padTop = editConfig.padVertical,
+                padRight = editConfig.padRight,
+                padBottom = editConfig.padVertical
+            )
+        } else {
+            null
+        }
+    }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -126,6 +166,7 @@ fun EditorApp() {
             ocrElements = emptyList()
             selectedElement = null
             undoStack = emptyList()
+            zoomLevel = 1f
 
             coroutineScope.launch(Dispatchers.IO) {
                 try {
@@ -152,6 +193,29 @@ fun EditorApp() {
         }
     }
 
+    // Custom .ttf / .otf Font Picker
+    val fontPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            try {
+                val tempFile = File(context.cacheDir, "custom_font_${System.currentTimeMillis()}.ttf")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    tempFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                val loadedTf = Typeface.createFromFile(tempFile)
+                customTypeface = loadedTf
+                customFontName = "Custom ✓"
+                editConfig = editConfig.copy(fontFamily = "CUSTOM")
+                Toast.makeText(context, "Custom font applied!", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(context, "Please select a valid .ttf or .otf file", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -169,7 +233,7 @@ fun EditorApp() {
                 Text(
                     "Screenshot Editor Pro",
                     color = androidx.compose.ui.graphics.Color.White,
-                    fontSize = 17.sp,
+                    fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
@@ -181,28 +245,43 @@ fun EditorApp() {
             }
 
             if (imageBitmap != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (undoStack.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (selectedElement != null) {
+                        FilledTonalButton(
+                            onClick = {
+                                zoomLevel = when (zoomLevel) {
+                                    1f -> 2f
+                                    2f -> 3f
+                                    else -> 1f
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text("${zoomLevel.toInt()}x", fontSize = 11.sp)
+                        }
+                    }
+
+                    if (undoStack.isNotEmpty() && selectedElement == null) {
                         FilledTonalButton(
                             onClick = {
                                 imageBitmap = undoStack.last()
                                 undoStack = undoStack.dropLast(1)
-                                selectedElement = null
                                 statusText = "Undo done."
                             },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(34.dp)
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp)
                         ) {
-                            Text("Undo", fontSize = 12.sp)
+                            Text("Undo", fontSize = 11.sp)
                         }
                     }
 
                     FilledTonalButton(
                         onClick = { showBoxes = !showBoxes },
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.height(32.dp)
                     ) {
-                        Text(if (showBoxes) "Hide Boxes" else "Show Boxes", fontSize = 12.sp)
+                        Text(if (showBoxes) "Hide Box" else "Show Box", fontSize = 11.sp)
                     }
                 }
             }
@@ -225,94 +304,120 @@ fun EditorApp() {
         } else {
             val bmp = imageBitmap!!
 
-            // --- TOP PREVIEW AREA (Always visible, never covered by tools!) ---
+            // Calculate zoom translation to focus directly on selected text
+            val zoomTranslation = remember(selectedElement, zoomLevel, canvasSize, bmp) {
+                val sel = selectedElement
+                if (sel != null && zoomLevel > 1f && canvasSize.width > 0f) {
+                    val scaledRect = scaleRectToFit(sel.androidRect, bmp.width, bmp.height, canvasSize)
+                    val targetCenterX = scaledRect.center.x
+                    val targetCenterY = scaledRect.center.y
+                    val viewCenterX = canvasSize.width / 2f
+                    val viewCenterY = canvasSize.height / 2f
+                    Offset(
+                        x = (viewCenterX - targetCenterX) * zoomLevel,
+                        y = (viewCenterY - targetCenterY) * zoomLevel
+                    )
+                } else {
+                    Offset.Zero
+                }
+            }
+
+            // --- TOP LIVE PREVIEW AREA ---
             Box(
                 modifier = Modifier
-                    .weight(if (selectedElement != null) 0.48f else 1f)
+                    .weight(if (selectedElement != null) 0.44f else 1f)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
+                    .clipToBounds()
                     .background(androidx.compose.ui.graphics.Color.Black)
                     .onGloballyPositioned { layoutCoordinates ->
                         canvasSize = layoutCoordinates.size.toSize()
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "Screenshot Preview",
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Fit
-                )
-
-                ComposeCanvas(
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(ocrElements, canvasSize, showBoxes) {
-                            detectTapGestures { offset ->
-                                val tapped = ocrElements.find { element ->
+                        .graphicsLayer(
+                            scaleX = zoomLevel,
+                            scaleY = zoomLevel,
+                            translationX = zoomTranslation.x,
+                            translationY = zoomTranslation.y
+                        )
+                ) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "Screenshot Preview",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit
+                    )
+
+                    ComposeCanvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(ocrElements, canvasSize, zoomLevel) {
+                                detectTapGestures { offset ->
+                                    if (zoomLevel > 1f) return@detectTapGestures
+                                    val tapped = ocrElements.find { element ->
+                                        val scaledRect = scaleRectToFit(
+                                            element.androidRect, bmp.width, bmp.height, canvasSize
+                                        )
+                                        scaledRect.contains(offset)
+                                    }
+                                    if (tapped != null) {
+                                        val detected = detectOriginalStyle(bmp, tapped.androidRect, tapped.text)
+                                        selectedElement = tapped
+                                        editConfig = detected
+                                        activeTab = 0
+                                        zoomLevel = 1f
+                                        statusText = "Editing: ${tapped.text}"
+                                    }
+                                }
+                            }
+                    ) {
+                        if (canvasSize.width > 0 && canvasSize.height > 0) {
+                            val transform = getFitTransform(bmp.width, bmp.height, canvasSize)
+                            val currentSel = selectedElement
+
+                            // 1. LIVE PREVIEW
+                            if (currentSel != null) {
+                                drawIntoCanvas { canvas ->
+                                    canvas.nativeCanvas.save()
+                                    canvas.nativeCanvas.translate(transform.offsetX, transform.offsetY)
+                                    canvas.nativeCanvas.scale(transform.scale, transform.scale)
+                                    drawReplacementOnCanvas(
+                                        canvas = canvas.nativeCanvas,
+                                        bitmapWidth = bmp.width,
+                                        bitmapHeight = bmp.height,
+                                        bounds = currentSel.androidRect,
+                                        config = editConfig,
+                                        seamlessPatch = bgPatchPair,
+                                        customTypeface = customTypeface
+                                    )
+                                    canvas.nativeCanvas.restore()
+                                }
+                            }
+
+                            // 2. OCR BOXES
+                            if (showBoxes) {
+                                ocrElements.forEach { element ->
+                                    val isSelected = element == currentSel
                                     val scaledRect = scaleRectToFit(
                                         element.androidRect, bmp.width, bmp.height, canvasSize
                                     )
-                                    scaledRect.contains(offset)
-                                }
-                                if (tapped != null) {
-                                    val detected = detectOriginalStyle(bmp, tapped.androidRect, tapped.text)
-                                    selectedElement = tapped
-                                    editConfig = detected
-                                    activeTab = 0
-                                    statusText = "Editing: ${tapped.text}"
-                                }
-                            }
-                        }
-                ) {
-                    if (canvasSize.width > 0 && canvasSize.height > 0) {
-                        val transform = getFitTransform(bmp.width, bmp.height, canvasSize)
-
-                        // 1. LIVE PREVIEW: Draw edited text directly in exact bitmap coordinates!
-                        val currentSel = selectedElement
-                        if (currentSel != null) {
-                            drawIntoCanvas { canvas ->
-                                canvas.nativeCanvas.save()
-                                canvas.nativeCanvas.translate(transform.offsetX, transform.offsetY)
-                                canvas.nativeCanvas.scale(transform.scale, transform.scale)
-                                drawReplacementOnCanvas(
-                                    canvas = canvas.nativeCanvas,
-                                    bitmapWidth = bmp.width,
-                                    bitmapHeight = bmp.height,
-                                    bounds = currentSel.androidRect,
-                                    config = editConfig
-                                )
-                                canvas.nativeCanvas.restore()
-                            }
-                        }
-
-                        // 2. OCR Boxes (Hide while editing selected box so you can see clean live preview)
-                        if (showBoxes) {
-                            ocrElements.forEach { element ->
-                                val isSelected = element == currentSel
-                                val scaledRect = scaleRectToFit(
-                                    element.androidRect, bmp.width, bmp.height, canvasSize
-                                )
-                                if (!isSelected) {
-                                    drawRect(
-                                        color = androidx.compose.ui.graphics.Color(0xFF38BDF8).copy(alpha = 0.18f),
-                                        topLeft = Offset(scaledRect.left, scaledRect.top),
-                                        size = Size(scaledRect.width, scaledRect.height)
-                                    )
-                                    drawRect(
-                                        color = androidx.compose.ui.graphics.Color(0xFF38BDF8),
-                                        topLeft = Offset(scaledRect.left, scaledRect.top),
-                                        size = Size(scaledRect.width, scaledRect.height),
-                                        style = Stroke(width = 2f)
-                                    )
-                                } else {
-                                    // Subtle green outline around currently edited box
-                                    drawRect(
-                                        color = androidx.compose.ui.graphics.Color(0xFF10B981).copy(alpha = 0.6f),
-                                        topLeft = Offset(scaledRect.left - 2f, scaledRect.top - 2f),
-                                        size = Size(scaledRect.width + 4f, scaledRect.height + 4f),
-                                        style = Stroke(width = 2f)
-                                    )
+                                    if (!isSelected && currentSel == null) {
+                                        drawRect(
+                                            color = androidx.compose.ui.graphics.Color(0xFF38BDF8).copy(alpha = 0.16f),
+                                            topLeft = Offset(scaledRect.left, scaledRect.top),
+                                            size = Size(scaledRect.width, scaledRect.height)
+                                        )
+                                        drawRect(
+                                            color = androidx.compose.ui.graphics.Color(0xFF38BDF8),
+                                            topLeft = Offset(scaledRect.left, scaledRect.top),
+                                            size = Size(scaledRect.width, scaledRect.height),
+                                            style = Stroke(width = 2f)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -322,24 +427,27 @@ fun EditorApp() {
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // --- BOTTOM AREA: EITHER PRO EDITOR PANEL OR MAIN ACTION BUTTONS ---
+            // --- BOTTOM PRO EDITOR PANEL ---
             if (selectedElement != null) {
                 Column(
                     modifier = Modifier
-                        .weight(0.52f)
+                        .weight(0.56f)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .background(androidx.compose.ui.graphics.Color(0xFF141C2E))
                         .padding(10.dp)
                 ) {
-                    // Tab Bar + Apply/Cancel
+                    // Tab Bar + Cancel/Apply
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf("Font", "Style", "Pos/Color").forEachIndexed { index, title ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState()).weight(1f)
+                        ) {
+                            listOf("Font", "Style", "Color", "Pos/BG").forEachIndexed { index, title ->
                                 val selected = activeTab == index
                                 Box(
                                     modifier = Modifier
@@ -349,25 +457,29 @@ fun EditorApp() {
                                             else androidx.compose.ui.graphics.Color(0xFF1E293B)
                                         )
                                         .clickable { activeTab = index }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .padding(horizontal = 9.dp, vertical = 6.dp)
                                 ) {
                                     Text(
                                         text = title,
                                         color = if (selected) androidx.compose.ui.graphics.Color.Black else androidx.compose.ui.graphics.Color.White,
-                                        fontSize = 12.sp,
+                                        fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
                             }
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(
-                                onClick = { selectedElement = null; statusText = "Cancelled." },
-                                contentPadding = PaddingValues(horizontal = 8.dp),
-                                modifier = Modifier.height(32.dp)
+                                onClick = {
+                                    selectedElement = null
+                                    zoomLevel = 1f
+                                    statusText = "Cancelled."
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp),
+                                modifier = Modifier.height(30.dp)
                             ) {
-                                Text("Cancel", color = androidx.compose.ui.graphics.Color.Gray, fontSize = 12.sp)
+                                Text("Cancel", color = androidx.compose.ui.graphics.Color.Gray, fontSize = 11.sp)
                             }
                             Button(
                                 onClick = {
@@ -381,48 +493,50 @@ fun EditorApp() {
                                             bitmapWidth = updated.width,
                                             bitmapHeight = updated.height,
                                             bounds = sel.androidRect,
-                                            config = editConfig
+                                            config = editConfig,
+                                            seamlessPatch = bgPatchPair,
+                                            customTypeface = customTypeface
                                         )
                                         imageBitmap = updated
-                                        // Update OCR element text so re-editing shows updated text
                                         ocrElements = ocrElements.map {
                                             if (it == sel) it.copy(text = editConfig.text) else it
                                         }
                                         selectedElement = null
+                                        zoomLevel = 1f
                                         statusText = "Applied! Tap Save when done."
                                     }
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFF10B981)),
-                                contentPadding = PaddingValues(horizontal = 12.dp),
-                                modifier = Modifier.height(32.dp)
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                modifier = Modifier.height(30.dp)
                             ) {
-                                Text("Apply", fontSize = 12.sp, color = androidx.compose.ui.graphics.Color.Black, fontWeight = FontWeight.Bold)
+                                Text("Apply", fontSize = 11.sp, color = androidx.compose.ui.graphics.Color.Black, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Scrollable Controls inside the active tab
+                    // Active Tab Content
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
                     ) {
                         when (activeTab) {
+                            // TAB 0: TEXT, FONT FAMILY, CUSTOM .TTF, WEIGHT
                             0 -> {
-                                // TAB 0: TEXT, FONT FAMILY, FONT WEIGHT
                                 OutlinedTextField(
                                     value = editConfig.text,
                                     onValueChange = { editConfig = editConfig.copy(text = it) },
-                                    label = { Text("Edit Text", fontSize = 12.sp) },
+                                    label = { Text("Edit Text", fontSize = 11.sp) },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth(),
                                     textStyle = LocalTextStyle.current.copy(fontSize = 14.sp)
                                 )
 
                                 Spacer(modifier = Modifier.height(8.dp))
-                                Text("Font Family", color = androidx.compose.ui.graphics.Color.LightGray, fontSize = 12.sp)
+                                Text("Font Family (Tap to switch instantly)", color = androidx.compose.ui.graphics.Color.LightGray, fontSize = 11.sp)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -431,25 +545,30 @@ fun EditorApp() {
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     val families = listOf(
-                                        "sans-serif" to "Sans",
-                                        "sans-serif-condensed" to "Condensed",
-                                        "sans-serif-medium" to "Medium",
-                                        "sans-serif-light" to "Light",
-                                        "serif" to "Serif",
-                                        "monospace" to "Mono",
-                                        "casual" to "Casual"
+                                        "SANS" to "Sans",
+                                        "MONO" to "Mono",
+                                        "SERIF" to "Serif",
+                                        "CONDENSED" to "Condensed",
+                                        "CASUAL" to "Casual",
+                                        "CURSIVE" to "Cursive"
                                     )
-                                    families.forEach { (familyKey, label) ->
+                                    families.forEach { (key, label) ->
                                         FilterChip(
-                                            selected = editConfig.fontFamily == familyKey,
-                                            onClick = { editConfig = editConfig.copy(fontFamily = familyKey) },
-                                            label = { Text(label, fontSize = 12.sp) }
+                                            selected = editConfig.fontFamily == key,
+                                            onClick = { editConfig = editConfig.copy(fontFamily = key) },
+                                            label = { Text(label, fontSize = 11.sp) }
                                         )
                                     }
+                                    // Custom .ttf / .otf Font Loader Button
+                                    FilterChip(
+                                        selected = editConfig.fontFamily == "CUSTOM",
+                                        onClick = { fontPickerLauncher.launch(arrayOf("*/*")) },
+                                        label = { Text("+ $customFontName", fontSize = 11.sp, color = androidx.compose.ui.graphics.Color(0xFF38BDF8)) }
+                                    )
                                 }
 
                                 Spacer(modifier = Modifier.height(6.dp))
-                                Text("Font Weight (Thickness)", color = androidx.compose.ui.graphics.Color.LightGray, fontSize = 12.sp)
+                                Text("Font Weight", color = androidx.compose.ui.graphics.Color.LightGray, fontSize = 11.sp)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -457,129 +576,158 @@ fun EditorApp() {
                                         .padding(vertical = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    val weights = listOf(
+                                    listOf(
                                         300 to "Light",
                                         400 to "Regular",
                                         500 to "Medium",
                                         600 to "SemiBold",
                                         700 to "Bold",
                                         900 to "Black"
-                                    )
-                                    weights.forEach { (wVal, label) ->
+                                    ).forEach { (wVal, label) ->
                                         FilterChip(
                                             selected = editConfig.fontWeight == wVal,
                                             onClick = { editConfig = editConfig.copy(fontWeight = wVal) },
-                                            label = { Text(label, fontSize = 12.sp) }
+                                            label = { Text(label, fontSize = 11.sp) }
                                         )
                                     }
                                 }
                             }
 
+                            // TAB 1: SIZE, SPACING, WIDTH, STROKE, ITALIC, UNDERLINE, SHADOW
                             1 -> {
-                                // TAB 1: SIZE, LETTER SPACING, WIDTH, ITALIC, UNDERLINE
                                 CompactSlider(
                                     label = "Font Size: ${editConfig.textSize.toInt()} px",
                                     value = editConfig.textSize,
-                                    range = 10f..180f,
+                                    range = 10f..220f,
                                     onChange = { editConfig = editConfig.copy(textSize = it) }
                                 )
                                 CompactSlider(
                                     label = "Letter Spacing: ${String.format("%.2f", editConfig.letterSpacing)}",
                                     value = editConfig.letterSpacing,
-                                    range = -0.15f..0.4f,
+                                    range = -0.15f..0.45f,
                                     onChange = { editConfig = editConfig.copy(letterSpacing = it) }
                                 )
                                 CompactSlider(
-                                    label = "Text Width (Stretch): ${String.format("%.2f", editConfig.scaleX)}x",
+                                    label = "Width Stretch: ${String.format("%.2f", editConfig.scaleX)}x",
                                     value = editConfig.scaleX,
-                                    range = 0.7f..1.35f,
+                                    range = 0.65f..1.45f,
                                     onChange = { editConfig = editConfig.copy(scaleX = it) }
+                                )
+                                CompactSlider(
+                                    label = "Micro-Bold Stroke: ${String.format("%.1f", editConfig.strokeWidth)} px",
+                                    value = editConfig.strokeWidth,
+                                    range = 0f..5f,
+                                    onChange = { editConfig = editConfig.copy(strokeWidth = it) }
                                 )
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     FilterChip(
                                         selected = editConfig.isItalic,
                                         onClick = { editConfig = editConfig.copy(isItalic = !editConfig.isItalic) },
-                                        label = { Text("Italic", fontSize = 12.sp) }
+                                        label = { Text("Italic", fontSize = 11.sp) }
                                     )
                                     FilterChip(
                                         selected = editConfig.isUnderline,
                                         onClick = { editConfig = editConfig.copy(isUnderline = !editConfig.isUnderline) },
-                                        label = { Text("Underline", fontSize = 12.sp) }
+                                        label = { Text("Underline", fontSize = 11.sp) }
+                                    )
+                                    FilterChip(
+                                        selected = editConfig.hasShadow,
+                                        onClick = { editConfig = editConfig.copy(hasShadow = !editConfig.hasShadow) },
+                                        label = { Text("Shadow", fontSize = 11.sp) }
                                     )
                                 }
                             }
 
+                            // TAB 2: SOLID & GRADIENT TEXT COLOR + RGB FINE-TUNE + OPACITY
                             2 -> {
-                                // TAB 2: POSITION X/Y, ERASE PADDING, OPACITY, COLORS
-                                CompactSlider(
-                                    label = "Left / Right (X): ${editConfig.offsetX.toInt()} px",
-                                    value = editConfig.offsetX,
-                                    range = -40f..40f,
-                                    onChange = { editConfig = editConfig.copy(offsetX = it) }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Gradient Text (Left → Right)", color = androidx.compose.ui.graphics.Color.White, fontSize = 12.sp)
+                                    Switch(
+                                        checked = editConfig.useGradientText,
+                                        onCheckedChange = { editConfig = editConfig.copy(useGradientText = it) }
+                                    )
+                                }
+
+                                ColorEditorBlock(
+                                    title = if (editConfig.useGradientText) "Start Color (Left)" else "Text Color",
+                                    color = editConfig.textColorStart,
+                                    onColorChange = { editConfig = editConfig.copy(textColorStart = it) }
                                 )
-                                CompactSlider(
-                                    label = "Up / Down (Y): ${editConfig.offsetY.toInt()} px",
-                                    value = editConfig.offsetY,
-                                    range = -30f..30f,
-                                    onChange = { editConfig = editConfig.copy(offsetY = it) }
-                                )
-                                CompactSlider(
-                                    label = "Erase Area Padding: ${editConfig.erasePadding} px",
-                                    value = editConfig.erasePadding.toFloat(),
-                                    range = 0f..15f,
-                                    onChange = { editConfig = editConfig.copy(erasePadding = it.toInt()) }
-                                )
+
+                                if (editConfig.useGradientText) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    ColorEditorBlock(
+                                        title = "End Color (Right)",
+                                        color = editConfig.textColorEnd,
+                                        onColorChange = { editConfig = editConfig.copy(textColorEnd = it) }
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.height(6.dp))
                                 CompactSlider(
                                     label = "Text Opacity: ${(editConfig.alpha * 100) / 255}%",
                                     value = editConfig.alpha.toFloat(),
                                     range = 50f..255f,
                                     onChange = { editConfig = editConfig.copy(alpha = it.toInt()) }
                                 )
+                            }
 
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text("Quick Text Colors", color = androidx.compose.ui.graphics.Color.LightGray, fontSize = 12.sp)
-                                val presetColors = listOf(
-                                    Color.BLACK,
-                                    Color.parseColor("#222222"),
-                                    Color.parseColor("#555555"),
-                                    Color.parseColor("#888888"),
-                                    Color.WHITE,
-                                    Color.parseColor("#1D4ED8"),
-                                    Color.parseColor("#15803D"),
-                                    Color.parseColor("#DC2626")
-                                )
+                            // TAB 3: POSITION X/Y & SEAMLESS BACKGROUND ERASER CONTROLS
+                            3 -> {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(vertical = 6.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    presetColors.forEach { c ->
-                                        val isChosen = editConfig.textColor == c
-                                        Box(
-                                            modifier = Modifier
-                                                .size(28.dp)
-                                                .clip(CircleShape)
-                                                .background(androidx.compose.ui.graphics.Color(c))
-                                                .border(
-                                                    width = if (isChosen) 2.5.dp else 1.dp,
-                                                    color = if (isChosen) androidx.compose.ui.graphics.Color.Cyan else androidx.compose.ui.graphics.Color.Gray,
-                                                    shape = CircleShape
-                                                )
-                                                .clickable { editConfig = editConfig.copy(textColor = c) }
-                                        )
-                                    }
+                                    Text("Smart Seamless BG (No Box Patch)", color = androidx.compose.ui.graphics.Color.White, fontSize = 12.sp)
+                                    Switch(
+                                        checked = editConfig.useSeamlessBg,
+                                        onCheckedChange = { editConfig = editConfig.copy(useSeamlessBg = it) }
+                                    )
                                 }
+
+                                CompactSlider(
+                                    label = "Move Left / Right (X): ${editConfig.offsetX.toInt()} px",
+                                    value = editConfig.offsetX,
+                                    range = -50f..50f,
+                                    onChange = { editConfig = editConfig.copy(offsetX = it) }
+                                )
+                                CompactSlider(
+                                    label = "Move Up / Down (Y): ${editConfig.offsetY.toInt()} px",
+                                    value = editConfig.offsetY,
+                                    range = -40f..40f,
+                                    onChange = { editConfig = editConfig.copy(offsetY = it) }
+                                )
+                                CompactSlider(
+                                    label = "Erase Left Edge: ${editConfig.padLeft} px",
+                                    value = editConfig.padLeft.toFloat(),
+                                    range = 0f..35f,
+                                    onChange = { editConfig = editConfig.copy(padLeft = it.toInt()) }
+                                )
+                                CompactSlider(
+                                    label = "Erase Right Edge: ${editConfig.padRight} px",
+                                    value = editConfig.padRight.toFloat(),
+                                    range = 0f..35f,
+                                    onChange = { editConfig = editConfig.copy(padRight = it.toInt()) }
+                                )
+                                CompactSlider(
+                                    label = "Erase Top / Bottom: ${editConfig.padVertical} px",
+                                    value = editConfig.padVertical.toFloat(),
+                                    range = 0f..25f,
+                                    onChange = { editConfig = editConfig.copy(padVertical = it.toInt()) }
+                                )
                             }
                         }
                     }
                 }
             } else {
-                // Main bottom buttons when not editing a box
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -590,6 +738,7 @@ fun EditorApp() {
                             ocrElements = emptyList()
                             selectedElement = null
                             undoStack = emptyList()
+                            zoomLevel = 1f
                             statusText = "Choose a screenshot to start."
                         },
                         modifier = Modifier.weight(1f)
@@ -622,6 +771,67 @@ fun EditorApp() {
 }
 
 @Composable
+fun ColorEditorBlock(title: String, color: Int, onColorChange: (Int) -> Unit) {
+    val r = Color.red(color)
+    val g = Color.green(color)
+    val b = Color.blue(color)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(androidx.compose.ui.graphics.Color(0xFF1E293B))
+            .padding(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(title, color = androidx.compose.ui.graphics.Color.LightGray, fontSize = 11.sp)
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(androidx.compose.ui.graphics.Color(color))
+                    .border(1.dp, androidx.compose.ui.graphics.Color.White, CircleShape)
+            )
+        }
+
+        // Quick Preset Swatches
+        val presets = listOf(
+            Color.WHITE,
+            Color.parseColor("#F5B849"),
+            Color.parseColor("#E5E7EB"),
+            Color.parseColor("#9CA3AF"),
+            Color.BLACK,
+            Color.parseColor("#22C55E"),
+            Color.parseColor("#38BDF8"),
+            Color.parseColor("#EF4444")
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            presets.forEach { preset ->
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(androidx.compose.ui.graphics.Color(preset))
+                        .border(1.dp, androidx.compose.ui.graphics.Color.Gray, CircleShape)
+                        .clickable { onColorChange(preset) }
+                )
+            }
+        }
+
+        CompactSlider("R: $r", r.toFloat(), 0f..255f) { onColorChange(Color.rgb(it.toInt(), g, b)) }
+        CompactSlider("G: $g", g.toFloat(), 0f..255f) { onColorChange(Color.rgb(r, it.toInt(), b)) }
+        CompactSlider("B: $b", b.toFloat(), 0f..255f) { onColorChange(Color.rgb(r, g, it.toInt())) }
+    }
+}
+
+@Composable
 fun CompactSlider(
     label: String,
     value: Float,
@@ -629,45 +839,94 @@ fun CompactSlider(
     onChange: (Float) -> Unit
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        Text(label, color = androidx.compose.ui.graphics.Color.LightGray, fontSize = 12.sp)
+        Text(label, color = androidx.compose.ui.graphics.Color.LightGray, fontSize = 11.sp)
         Slider(
             value = value.coerceIn(range.start, range.endInclusive),
             onValueChange = onChange,
             valueRange = range,
-            modifier = Modifier.fillMaxWidth().height(32.dp)
+            modifier = Modifier.fillMaxWidth().height(28.dp)
         )
     }
 }
 
 /**
- * Shared drawing function: Live preview aur final Save dono exact isi function ko use karte hain,
- * isliye jo preview mein dikhega wahi 100% same save hoga.
+ * Seamless 2D Edge-Interpolated Background Patch:
+ * Gradient background par flat rectangle patch bilkul nahi dikhega!
  */
-fun drawReplacementOnCanvas(
-    canvas: Canvas,
-    bitmapWidth: Int,
-    bitmapHeight: Int,
+fun createSeamlessBackgroundPatch(
+    original: Bitmap,
     bounds: Rect,
-    config: TextEditConfig
-) {
-    // 1. Erase original text with background color
-    val eraserPaint = Paint().apply {
-        color = config.bgColor
-        style = Paint.Style.FILL
-    }
-    val pad = config.erasePadding
-    val eraseRect = Rect(
-        max(0, bounds.left - pad),
-        max(0, bounds.top - pad),
-        min(bitmapWidth, bounds.right + pad),
-        min(bitmapHeight, bounds.bottom + pad)
-    )
-    canvas.drawRect(eraseRect, eraserPaint)
+    padLeft: Int,
+    padTop: Int,
+    padRight: Int,
+    padBottom: Int
+): Pair<Rect, Bitmap> {
+    val w = original.width
+    val h = original.height
+    val l = max(0, bounds.left - padLeft)
+    val t = max(0, bounds.top - padTop)
+    val r = min(w - 1, bounds.right + padRight)
+    val b = min(h - 1, bounds.bottom + padBottom)
 
-    // 2. Build exact Typeface with Family + Weight + Italic
-    val baseFamily = Typeface.create(config.fontFamily, Typeface.NORMAL)
-    val finalTypeface = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        Typeface.create(baseFamily, config.fontWeight, config.isItalic)
+    val rectW = max(1, r - l)
+    val rectH = max(1, b - t)
+    val patch = Bitmap.createBitmap(rectW, rectH, Bitmap.Config.ARGB_8888)
+
+    val topY = max(0, t - 2)
+    val botY = min(h - 1, b + 2)
+    val leftX = max(0, l - 2)
+    val rightX = min(w - 1, r + 2)
+
+    val topRow = IntArray(rectW) { x -> original.getPixel(min(w - 1, l + x), topY) }
+    val botRow = IntArray(rectW) { x -> original.getPixel(min(w - 1, l + x), botY) }
+    val leftCol = IntArray(rectH) { y -> original.getPixel(leftX, min(h - 1, t + y)) }
+    val rightCol = IntArray(rectH) { y -> original.getPixel(rightX, min(h - 1, t + y)) }
+
+    val pixels = IntArray(rectW * rectH)
+    for (y in 0 until rectH) {
+        val v = if (rectH > 1) y.toFloat() / (rectH - 1) else 0.5f
+        val lPx = leftCol[y]
+        val rPx = rightCol[y]
+        for (x in 0 until rectW) {
+            val u = if (rectW > 1) x.toFloat() / (rectW - 1) else 0.5f
+            val tPx = topRow[x]
+            val bPx = botRow[x]
+
+            val vR = Color.red(tPx) * (1f - v) + Color.red(bPx) * v
+            val vG = Color.green(tPx) * (1f - v) + Color.green(bPx) * v
+            val vB = Color.blue(tPx) * (1f - v) + Color.blue(bPx) * v
+
+            val hR = Color.red(lPx) * (1f - u) + Color.red(rPx) * u
+            val hG = Color.green(lPx) * (1f - u) + Color.green(rPx) * u
+            val hB = Color.blue(lPx) * (1f - u) + Color.blue(rPx) * u
+
+            val outR = ((vR + hR) * 0.5f).toInt().coerceIn(0, 255)
+            val outG = ((vG + hG) * 0.5f).toInt().coerceIn(0, 255)
+            val outB = ((vB + hB) * 0.5f).toInt().coerceIn(0, 255)
+
+            pixels[y * rectW + x] = Color.rgb(outR, outG, outB)
+        }
+    }
+    patch.setPixels(pixels, 0, rectW, 0, 0, rectW, rectH)
+    return Pair(Rect(l, t, r, b), patch)
+}
+
+fun resolveTypeface(config: TextEditConfig, customTypeface: Typeface?): Typeface {
+    if (config.fontFamily == "CUSTOM" && customTypeface != null) {
+        return customTypeface
+    }
+
+    val base = when (config.fontFamily) {
+        "MONO" -> Typeface.MONOSPACE
+        "SERIF" -> Typeface.SERIF
+        "CONDENSED" -> Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+        "CASUAL" -> Typeface.create("casual", Typeface.NORMAL)
+        "CURSIVE" -> Typeface.create("cursive", Typeface.NORMAL)
+        else -> Typeface.SANS_SERIF
+    }
+
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        Typeface.create(base, config.fontWeight, config.isItalic)
     } else {
         val style = when {
             config.fontWeight >= 600 && config.isItalic -> Typeface.BOLD_ITALIC
@@ -675,32 +934,92 @@ fun drawReplacementOnCanvas(
             config.isItalic -> Typeface.ITALIC
             else -> Typeface.NORMAL
         }
-        Typeface.create(baseFamily, style)
+        Typeface.create(base, style)
+    }
+}
+
+fun drawReplacementOnCanvas(
+    canvas: Canvas,
+    bitmapWidth: Int,
+    bitmapHeight: Int,
+    bounds: Rect,
+    config: TextEditConfig,
+    seamlessPatch: Pair<Rect, Bitmap>?,
+    customTypeface: Typeface?
+) {
+    // 1. Erase original text (Seamless Gradient Patch OR Solid Fill)
+    if (config.useSeamlessBg && seamlessPatch != null) {
+        canvas.drawBitmap(seamlessPatch.second, seamlessPatch.first.left.toFloat(), seamlessPatch.first.top.toFloat(), null)
+    } else {
+        val eraserPaint = Paint().apply {
+            color = config.bgColor
+            style = Paint.Style.FILL
+        }
+        val eraseRect = Rect(
+            max(0, bounds.left - config.padLeft),
+            max(0, bounds.top - config.padVertical),
+            min(bitmapWidth, bounds.right + config.padRight),
+            min(bitmapHeight, bounds.bottom + config.padVertical)
+        )
+        canvas.drawRect(eraseRect, eraserPaint)
     }
 
+    // 2. Setup Text Paint
+    val tf = resolveTypeface(config, customTypeface)
     val textPaint = Paint().apply {
         isAntiAlias = true
         isSubpixelText = true
-        color = config.textColor
-        alpha = config.alpha
         textSize = config.textSize
-        typeface = finalTypeface
+        typeface = tf
         letterSpacing = config.letterSpacing
         textScaleX = config.scaleX
         isUnderlineText = config.isUnderline
+
+        // For custom .ttf fonts, apply synthetic bold/italic cleanly
+        if (config.fontFamily == "CUSTOM") {
+            isFakeBoldText = config.fontWeight >= 600
+            textSkewX = if (config.isItalic) -0.25f else 0f
+        }
+
+        if (config.strokeWidth > 0.05f) {
+            style = Paint.Style.FILL_AND_STROKE
+            strokeWidth = config.strokeWidth
+        } else {
+            style = Paint.Style.FILL
+        }
+
+        if (config.hasShadow) {
+            setShadowLayer(4f, 1.5f, 1.5f, Color.argb(140, 0, 0, 0))
+        }
     }
 
-    // 3. Draw text at exact baseline + user X/Y fine-tune
-    val textY = bounds.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f + config.offsetY
     val textX = bounds.left.toFloat() + config.offsetX
+    val textY = bounds.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f + config.offsetY
+    val measuredW = max(10f, textPaint.measureText(config.text))
+
+    // 3. Apply Solid OR Gradient Color
+    if (config.useGradientText) {
+        textPaint.shader = LinearGradient(
+            textX, textY,
+            textX + measuredW, textY,
+            config.textColorStart,
+            config.textColorEnd,
+            Shader.TileMode.CLAMP
+        )
+        textPaint.alpha = config.alpha
+    } else {
+        textPaint.shader = null
+        textPaint.color = config.textColorStart
+        textPaint.alpha = config.alpha
+    }
+
     canvas.drawText(config.text, textX, textY, textPaint)
 }
 
 /**
- * Improved Auto-Detector:
- * - Background color 4 edges se sample karta hai
- * - Text color exact pixels se nikalta hai
- * - Normal text ko galti se Bold nahi banata (Default Regular 400, sirf bahut mota text hone par Bold)
+ * Smart Style + Auto Gradient Detector:
+ * Left aur Right side ke text pixels alag-alag scan karta hai,
+ * taaki gradient text (jaise White -> Gold) automatically match ho jaye!
  */
 fun detectOriginalStyle(bitmap: Bitmap, bounds: Rect, originalText: String): TextEditConfig {
     val w = bitmap.width
@@ -710,98 +1029,91 @@ fun detectOriginalStyle(bitmap: Bitmap, bounds: Rect, originalText: String): Tex
     val top = max(0, bounds.top)
     val right = min(w - 1, bounds.right)
     val bottom = min(h - 1, bounds.bottom)
+    val boxW = max(1, right - left)
 
+    // Sample edges for fallback solid background color
     val edgePixels = mutableListOf<Int>()
-    val pad = 4
-    val stepX = max(1, (right - left) / 10)
-    val stepY = max(1, (bottom - top) / 5)
-
+    val stepX = max(1, boxW / 10)
     for (x in left..right step stepX) {
-        if (top - pad >= 0) edgePixels.add(bitmap.getPixel(x, top - pad))
-        if (bottom + pad < h) edgePixels.add(bitmap.getPixel(x, bottom + pad))
+        if (top - 4 >= 0) edgePixels.add(bitmap.getPixel(x, top - 4))
+        if (bottom + 4 < h) edgePixels.add(bitmap.getPixel(x, bottom + 4))
     }
-    for (y in top..bottom step stepY) {
-        if (left - pad >= 0) edgePixels.add(bitmap.getPixel(left - pad, y))
-        if (right + pad < w) edgePixels.add(bitmap.getPixel(right + pad, y))
-    }
-
-    val bgColor = if (edgePixels.isNotEmpty()) {
-        edgePixels.groupingBy { quantizeColor(it) }.eachCount().maxByOrNull { it.value }?.key
-            ?: edgePixels[0]
-    } else {
-        Color.WHITE
-    }
-
-    var rSum = 0L
-    var gSum = 0L
-    var bSum = 0L
-    var textPixelCount = 0
-    var totalSampled = 0
-
+    val bgColor = if (edgePixels.isNotEmpty()) edgePixels[edgePixels.size / 2] else Color.BLACK
     val bgR = Color.red(bgColor)
     val bgG = Color.green(bgColor)
     val bgB = Color.blue(bgColor)
+
+    // Scan Left 30% and Right 30% separately to detect Gradient Text
+    var lR = 0L; var lG = 0L; var lB = 0L; var lCount = 0
+    var rR = 0L; var rG = 0L; var rB = 0L; var rCount = 0
+    var totalTextPx = 0
+    var totalSampled = 0
+
+    val leftLimit = left + (boxW * 0.35f).toInt()
+    val rightStart = right - (boxW * 0.35f).toInt()
 
     for (y in top..bottom step 2) {
         for (x in left..right step 2) {
             val px = bitmap.getPixel(x, y)
             totalSampled++
             val diff = abs(Color.red(px) - bgR) + abs(Color.green(px) - bgG) + abs(Color.blue(px) - bgB)
-            if (diff > 60) {
-                rSum += Color.red(px)
-                gSum += Color.green(px)
-                bSum += Color.blue(px)
-                textPixelCount++
+            if (diff > 55) {
+                totalTextPx++
+                if (x <= leftLimit) {
+                    lR += Color.red(px); lG += Color.green(px); lB += Color.blue(px); lCount++
+                }
+                if (x >= rightStart) {
+                    rR += Color.red(px); rG += Color.green(px); rB += Color.blue(px); rCount++
+                }
             }
         }
     }
 
-    val textColor = if (textPixelCount > 5) {
-        Color.rgb(
-            (rSum / textPixelCount).toInt(),
-            (gSum / textPixelCount).toInt(),
-            (bSum / textPixelCount).toInt()
-        )
-    } else {
-        if (Color.luminance(bgColor) < 0.5f) Color.WHITE else Color.BLACK
-    }
+    val fallbackTextColor = if (Color.luminance(bgColor) < 0.5f) Color.WHITE else Color.BLACK
+    val startColor = if (lCount > 4) Color.rgb((lR / lCount).toInt(), (lG / lCount).toInt(), (lB / lCount).toInt()) else fallbackTextColor
+    val endColor = if (rCount > 4) Color.rgb((rR / rCount).toInt(), (rG / rCount).toInt(), (rB / rCount).toInt()) else startColor
 
-    // Improved Weight Detection: Normal text ab galti se Bold nahi hoga
-    val inkRatio = if (totalSampled > 0) textPixelCount.toFloat() / totalSampled.toFloat() else 0f
+    val gradDiff = abs(Color.red(startColor) - Color.red(endColor)) +
+            abs(Color.green(startColor) - Color.green(endColor)) +
+            abs(Color.blue(startColor) - Color.blue(endColor))
+    val isGradient = gradDiff > 45
+
+    val inkRatio = if (totalSampled > 0) totalTextPx.toFloat() / totalSampled.toFloat() else 0f
     val detectedWeight = when {
-        inkRatio > 0.42f -> 700 // Bold
-        inkRatio > 0.34f -> 500 // Medium
-        else -> 400             // Regular (Normal)
+        inkRatio > 0.42f -> 700
+        inkRatio > 0.34f -> 500
+        else -> 400
     }
 
     val testPaint = Paint().apply {
         isAntiAlias = true
-        typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+        typeface = Typeface.SANS_SERIF
     }
-    var bestSize = bounds.height().toFloat() * 0.82f
+    var bestSize = bounds.height().toFloat() * 0.85f
     val measuredBounds = Rect()
     testPaint.textSize = bestSize
     testPaint.getTextBounds(originalText, 0, originalText.length, measuredBounds)
-
     if (measuredBounds.height() > 0) {
-        val heightRatio = bounds.height().toFloat() / measuredBounds.height().toFloat()
-        bestSize *= heightRatio * 0.90f
+        bestSize *= (bounds.height().toFloat() / measuredBounds.height().toFloat()) * 0.92f
     }
+
+    // Proportional erase padding so no edge slivers remain on large text
+    val autoPadX = max(6, (bounds.height() * 0.12f).toInt()).coerceAtMost(20)
+    val autoPadY = max(4, (bounds.height() * 0.08f).toInt()).coerceAtMost(14)
 
     return TextEditConfig(
         text = originalText,
         bgColor = bgColor,
-        textColor = textColor,
-        textSize = bestSize.coerceIn(12f, 180f),
-        fontWeight = detectedWeight
+        useSeamlessBg = true,
+        textColorStart = startColor,
+        textColorEnd = endColor,
+        useGradientText = isGradient,
+        textSize = bestSize.coerceIn(12f, 220f),
+        fontWeight = detectedWeight,
+        padLeft = autoPadX,
+        padRight = autoPadX,
+        padVertical = autoPadY
     )
-}
-
-private fun quantizeColor(color: Int): Int {
-    val r = (Color.red(color) / 8) * 8
-    val g = (Color.green(color) / 8) * 8
-    val b = (Color.blue(color) / 8) * 8
-    return Color.rgb(r, g, b)
 }
 
 fun saveImageToGallery(context: android.content.Context, bitmap: Bitmap) {

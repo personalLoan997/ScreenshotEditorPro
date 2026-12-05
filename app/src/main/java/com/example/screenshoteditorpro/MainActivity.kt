@@ -362,7 +362,6 @@ fun EditorApp() {
 
             if (imageBitmap != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    // Undo
                     SmallHeaderBtn("Undo", enabled = undoStack.isNotEmpty() && selectedElement == null) {
                         val cur = imageBitmap!!
                         redoStack = redoStack + EditorSnapshot(cur.copy(Bitmap.Config.ARGB_8888, true), ocrElements)
@@ -372,7 +371,6 @@ fun EditorApp() {
                         undoStack = undoStack.dropLast(1)
                         statusText = "Undo"
                     }
-                    // Redo
                     SmallHeaderBtn("Redo", enabled = redoStack.isNotEmpty() && selectedElement == null) {
                         val cur = imageBitmap!!
                         undoStack = undoStack + EditorSnapshot(cur.copy(Bitmap.Config.ARGB_8888, true), ocrElements)
@@ -382,14 +380,12 @@ fun EditorApp() {
                         redoStack = redoStack.dropLast(1)
                         statusText = "Redo"
                     }
-                    // Compare Original
                     SmallHeaderBtn(
                         label = if (compareOriginal) "Edited" else "Orig",
                         highlighted = compareOriginal
                     ) {
                         compareOriginal = !compareOriginal
                     }
-                    // Export / Save
                     Button(
                         onClick = { showExportDialog = true },
                         colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.ui.graphics.Color(0xFF38BDF8)),
@@ -481,7 +477,7 @@ fun EditorApp() {
                     ComposeCanvas(
                         modifier = Modifier
                             .fillMaxSize()
-                            // TAP GESTURES (OCR Edit, OCR Remove, Step Badge, Eyedropper, Add Text)
+                            // TAP GESTURES
                             .pointerInput(
                                 currentMode, isRemoveMode, drawTool, drawColor, drawStrokeWidth,
                                 stepCounter, newTextInput, newTextSize, newTextBold, newTextWithBg,
@@ -553,7 +549,7 @@ fun EditorApp() {
                                     }
                                 }
                             }
-                            // DRAG GESTURES (Pen, Highlighter, Arrow, Rect, Oval, Censor, Pixelate, Blur, Magic Erase)
+                            // DRAG GESTURES
                             .pointerInput(
                                 isDragMode, currentMode, drawTool, privacyTool,
                                 drawColor, drawStrokeWidth, privacyStrength, canvasSize, baseBmp
@@ -648,7 +644,7 @@ fun EditorApp() {
                                 }
                             }
 
-                            // 2. LIVE DRAG PREVIEW (Draw / Privacy)
+                            // 2. LIVE DRAG PREVIEW
                             val ds = dragStartBmp
                             val dc = dragCurrentBmp
                             if (ds != null && dc != null) {
@@ -696,7 +692,7 @@ fun EditorApp() {
                                 }
                             }
 
-                            // 4. OCR BOXES (Only in OCR Mode when not editing a single box)
+                            // 4. OCR BOXES
                             if (currentMode == MainToolMode.OCR && showBoxes && currentSel == null) {
                                 val boxColor = if (isRemoveMode) {
                                     androidx.compose.ui.graphics.Color(0xFFEF4444)
@@ -718,7 +714,6 @@ fun EditorApp() {
 
             // --- BOTTOM WORKSPACE PANEL ---
             if (selectedElement != null) {
-                // DEDICATED OCR ELEMENT EDITOR PANEL
                 OcrEditPanel(
                     modifier = Modifier.weight(0.56f),
                     editConfig = editConfig,
@@ -762,7 +757,6 @@ fun EditorApp() {
                     }
                 )
             } else {
-                // MULTIFUNCTIONAL TOOL CONTROLS + BOTTOM MODE DOCK
                 Column(
                     modifier = Modifier
                         .weight(0.42f)
@@ -771,7 +765,6 @@ fun EditorApp() {
                         .background(androidx.compose.ui.graphics.Color(0xFF141C2E))
                         .padding(8.dp)
                 ) {
-                    // MODE-SPECIFIC CONTROLS
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -1517,7 +1510,6 @@ fun applyColorAdjustments(src: Bitmap, brightness: Float, contrast: Float, satur
     val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
     val cm = ColorMatrix()
 
-    // Base Filter
     when (filter) {
         "BW" -> cm.setSaturation(0f)
         "CONTRAST" -> cm.set(floatArrayOf(1.3f,0f,0f,0f,-38f, 0f,1.3f,0f,0f,-38f, 0f,0f,1.3f,0f,-38f, 0f,0f,0f,1f,0f))
@@ -1526,7 +1518,6 @@ fun applyColorAdjustments(src: Bitmap, brightness: Float, contrast: Float, satur
         "INVERT" -> cm.set(floatArrayOf(-1f,0f,0f,0f,255f, 0f,-1f,0f,0f,255f, 0f,0f,-1f,0f,255f, 0f,0f,0f,1f,0f))
     }
 
-    // Contrast & Brightness
     val translate = (-.5f * contrast + .5f) * 255f + brightness
     val cbMatrix = ColorMatrix(floatArrayOf(
         contrast, 0f, 0f, 0f, translate,
@@ -1566,12 +1557,12 @@ fun applyMockupFrame(src: Bitmap, pad: Int, cornerRadius: Float, themeIdx: Int):
     val canvas = Canvas(out)
 
     val gradients = listOf(
-        intArrayOf(Color.parseColor("#0F172A"), Color.parseColor("#0284C7")), // Ocean
-        intArrayOf(Color.parseColor("#F97316"), Color.parseColor("#DB2777")), // Sunset
-        intArrayOf(Color.parseColor("#111827"), Color.parseColor("#374151")), // Dark Pro
-        intArrayOf(Color.parseColor("#4F46E5"), Color.parseColor("#9333EA")), // Purple
-        intArrayOf(Color.parseColor("#059669"), Color.parseColor("#14B8A6")), // Mint
-        intArrayOf(Color.parseColor("#F8FAFC"), Color.parseColor("#E2E8F0"))  // Clean White
+        intArrayOf(Color.parseColor("#0F172A"), Color.parseColor("#0284C7")),
+        intArrayOf(Color.parseColor("#F97316"), Color.parseColor("#DB2777")),
+        intArrayOf(Color.parseColor("#111827"), Color.parseColor("#374151")),
+        intArrayOf(Color.parseColor("#4F46E5"), Color.parseColor("#9333EA")),
+        intArrayOf(Color.parseColor("#059669"), Color.parseColor("#14B8A6")),
+        intArrayOf(Color.parseColor("#F8FAFC"), Color.parseColor("#E2E8F0"))
     )
     val colors = gradients[themeIdx.coerceIn(0, gradients.lastIndex)]
     val bgPaint = Paint().apply {
@@ -1581,7 +1572,6 @@ fun applyMockupFrame(src: Bitmap, pad: Int, cornerRadius: Float, themeIdx: Int):
 
     val imgRect = RectF(pad.toFloat(), pad.toFloat(), (pad + src.width).toFloat(), (pad + src.height).toFloat())
 
-    // Soft Drop Shadow
     val shadowPaint = Paint().apply {
         isAntiAlias = true
         color = Color.argb(120, 0, 0, 0)
@@ -1589,7 +1579,6 @@ fun applyMockupFrame(src: Bitmap, pad: Int, cornerRadius: Float, themeIdx: Int):
     }
     canvas.drawRoundRect(imgRect, cornerRadius, cornerRadius, shadowPaint)
 
-    // Clip Rounded Screenshot
     canvas.save()
     val clipPath = Path().apply { addRoundRect(imgRect, cornerRadius, cornerRadius, Path.Direction.CW) }
     canvas.clipPath(clipPath)
@@ -1872,12 +1861,36 @@ fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
                     if (line.text.isNotBlank() && baseBounds != null) {
                         val unionRect = Rect(baseBounds)
                         for (word in line.elements) word.boundingBox?.let { unionRect.union(it) }
-                        val padX = max(6, (unionRect.height() * 0.14f).toInt())
-                        val padY = max(4, (unionRect.height() * 0.08f).toInt())
+
+                        // 1. Auto-fix: Devanagari OCR aksar ₹ ko 'र' ya 'र्' padh leta hai
+                        var fixedText = line.text
+                            .replace(Regex("^(र|र्|रू)\\s*(?=\\d)"), "₹")
+                            .replace(Regex("\\s(र|र्)\\s*(?=\\d)"), " ₹")
+
+                        val h = unionRect.height()
+                        var padLeft = max(6, (h * 0.14f).toInt())
+                        val padRight = max(6, (h * 0.14f).toInt())
+                        val padY = max(4, (h * 0.08f).toInt())
+
+                        // 2. Agar OCR ne ₹ bilkul skip kar diya aur sirf number uthaya,
+                        // toh left side ke pixels check karke ₹ ko box mein shamil karo
+                        if (fixedText.first().isDigit() && !fixedText.startsWith("₹")) {
+                            val missedSymbolW = detectMissedLeftSymbolWidth(bitmap, unionRect)
+                            if (missedSymbolW > 0) {
+                                padLeft = missedSymbolW + max(6, (h * 0.12f).toInt())
+                                fixedText = "₹$fixedText"
+                            }
+                        }
+
                         elements.add(
                             OcrElement(
-                                line.text,
-                                Rect(max(0, unionRect.left - padX), max(0, unionRect.top - padY), min(bitmap.width, unionRect.right + padX), min(bitmap.height, unionRect.bottom + padY))
+                                fixedText,
+                                Rect(
+                                    max(0, unionRect.left - padLeft),
+                                    max(0, unionRect.top - padY),
+                                    min(bitmap.width, unionRect.right + padRight),
+                                    min(bitmap.height, unionRect.bottom + padY)
+                                )
                             )
                         )
                     }
@@ -1889,6 +1902,49 @@ fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
             Log.e("OCR", "Failed", e)
             onResult(emptyList())
         }
+}
+
+/**
+ * Number ke left side mein agar koi unrecognized ₹ symbol hai,
+ * toh uske pixels detect karke uski exact width return karta hai.
+ */
+fun detectMissedLeftSymbolWidth(bitmap: Bitmap, rect: Rect): Int {
+    val w = bitmap.width
+    val h = bitmap.height
+    val boxH = rect.height()
+    if (boxH < 10 || rect.left < 6) return 0
+
+    val sampleX = rect.centerX().coerceIn(0, w - 1)
+    val bgTop = bitmap.getPixel(sampleX, max(0, rect.top - 4))
+    val bgR = Color.red(bgTop)
+    val bgG = Color.green(bgTop)
+    val bgB = Color.blue(bgTop)
+
+    val maxScan = min(rect.left, (boxH * 1.15f).toInt())
+    var inkCols = 0
+    var furthestDist = 0
+    var emptyStreakAfterInk = 0
+
+    for (dist in 2..maxScan) {
+        val x = rect.left - dist
+        var colInk = 0
+        for (y in rect.top..rect.bottom step 2) {
+            val px = bitmap.getPixel(x, y.coerceIn(0, h - 1))
+            val diff = abs(Color.red(px) - bgR) + abs(Color.green(px) - bgG) + abs(Color.blue(px) - bgB)
+            if (diff > 65) colInk++
+        }
+
+        if (colInk >= 2) {
+            inkCols++
+            furthestDist = dist
+            emptyStreakAfterInk = 0
+        } else if (inkCols > 0) {
+            emptyStreakAfterInk++
+            if (emptyStreakAfterInk > max(4, (boxH * 0.18f).toInt())) break
+        }
+    }
+
+    return if (inkCols >= 3) furthestDist else 0
 }
 
 data class FitTransform(val scale: Float, val offsetX: Float, val offsetY: Float)

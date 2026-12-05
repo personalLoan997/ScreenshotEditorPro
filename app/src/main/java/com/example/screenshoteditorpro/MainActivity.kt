@@ -132,7 +132,6 @@ fun EditorApp() {
     var customTypeface by remember { mutableStateOf<Typeface?>(null) }
     var customFontName by remember { mutableStateOf("Load .ttf") }
 
-    // Cache streak-free 4-corner bilinear background patch
     val bgPatchPair = remember(
         imageBitmap,
         selectedElement,
@@ -393,6 +392,23 @@ fun EditorApp() {
                                     )
                                     canvas.nativeCanvas.restore()
                                 }
+
+                                // Show exact erase-area outline when user is in Pos/BG tab
+                                if (activeTab == 3) {
+                                    val eraseRect = Rect(
+                                        max(0, currentSel.androidRect.left - editConfig.padLeft),
+                                        max(0, currentSel.androidRect.top - editConfig.padVertical),
+                                        min(bmp.width, currentSel.androidRect.right + editConfig.padRight),
+                                        min(bmp.height, currentSel.androidRect.bottom + editConfig.padVertical)
+                                    )
+                                    val scaledErase = scaleRectToFit(eraseRect, bmp.width, bmp.height, canvasSize)
+                                    drawRect(
+                                        color = androidx.compose.ui.graphics.Color(0xFF10B981).copy(alpha = 0.75f),
+                                        topLeft = Offset(scaledErase.left, scaledErase.top),
+                                        size = Size(scaledErase.width, scaledErase.height),
+                                        style = Stroke(width = 1.5f)
+                                    )
+                                }
                             }
 
                             // 2. OCR BOXES
@@ -437,7 +453,6 @@ fun EditorApp() {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // 1-Tap Remove Text Button
                         Button(
                             onClick = {
                                 val sel = selectedElement
@@ -734,19 +749,19 @@ fun EditorApp() {
                                 CompactSlider(
                                     label = "Erase Left Edge: ${editConfig.padLeft} px",
                                     value = editConfig.padLeft.toFloat(),
-                                    range = 0f..40f,
+                                    range = 0f..50f,
                                     onChange = { editConfig = editConfig.copy(padLeft = it.toInt()) }
                                 )
                                 CompactSlider(
                                     label = "Erase Right Edge: ${editConfig.padRight} px",
                                     value = editConfig.padRight.toFloat(),
-                                    range = 0f..40f,
+                                    range = 0f..50f,
                                     onChange = { editConfig = editConfig.copy(padRight = it.toInt()) }
                                 )
                                 CompactSlider(
                                     label = "Erase Top / Bottom: ${editConfig.padVertical} px",
                                     value = editConfig.padVertical.toFloat(),
-                                    range = 0f..30f,
+                                    range = 0f..35f,
                                     onChange = { editConfig = editConfig.copy(padVertical = it.toInt()) }
                                 )
                             }
@@ -874,12 +889,6 @@ fun CompactSlider(
     }
 }
 
-/**
- * PAKKA ILAJ FOR STREAKS:
- * 1. Outer ring se pure background ka median color nikalta hai.
- * 2. 4 corners (TL, TR, BL, BR) ke clean background pixels (outlier text pixels ko reject karke) nikalta hai.
- * 3. Smooth 2D Bilinear Interpolation se patch fill karta hai -> 0% horizontal/vertical lines!
- */
 fun createStreakFreeBackgroundPatch(
     original: Bitmap,
     bounds: Rect,
@@ -899,7 +908,6 @@ fun createStreakFreeBackgroundPatch(
     val rectH = max(1, b - t)
     val patch = Bitmap.createBitmap(rectW, rectH, Bitmap.Config.ARGB_8888)
 
-    // 1. Collect outer ring pixels to find true median background color
     val ringR = mutableListOf<Int>()
     val ringG = mutableListOf<Int>()
     val ringB = mutableListOf<Int>()
@@ -926,7 +934,6 @@ fun createStreakFreeBackgroundPatch(
     val medB = if (ringB.isNotEmpty()) ringB[ringB.size / 2] else 20
     val medianBg = Color.rgb(medR, medG, medB)
 
-    // Helper: Sample clean background color near a corner (ignores any stray bright/text pixels)
     fun sampleCleanCorner(cx: Int, cy: Int): Int {
         var rSum = 0L; var gSum = 0L; var bSum = 0L; var count = 0
         for (dy in -3..3 step 2) {
@@ -951,7 +958,6 @@ fun createStreakFreeBackgroundPatch(
     val blR = Color.red(bl); val blG = Color.green(bl); val blB = Color.blue(bl)
     val brR = Color.red(br); val brG = Color.green(br); val brB = Color.blue(br)
 
-    // 2. Pure 2D Bilinear Interpolation across the patch
     val pixels = IntArray(rectW * rectH)
     for (y in 0 until rectH) {
         val v = if (rectH > 1) y.toFloat() / (rectH - 1) else 0.5f
@@ -977,30 +983,36 @@ fun createStreakFreeBackgroundPatch(
     return Pair(Rect(l, t, r, b), patch)
 }
 
+/**
+ * FIXED FONT RESOLVER:
+ * Xiaomi / Android 9+ par MONO, SERIF, CONDENSED, CASUAL, CURSIVE
+ * ab Typeface.create(base, weight, italic) ki wajah se reset nahi honge!
+ */
 fun resolveTypeface(config: TextEditConfig, customTypeface: Typeface?): Typeface {
     if (config.fontFamily == "CUSTOM" && customTypeface != null) {
         return customTypeface
     }
 
-    val base = when (config.fontFamily) {
-        "MONO" -> Typeface.MONOSPACE
-        "SERIF" -> Typeface.SERIF
-        "CONDENSED" -> Typeface.create("sans-serif-condensed", Typeface.NORMAL)
-        "CASUAL" -> Typeface.create("casual", Typeface.NORMAL)
-        "CURSIVE" -> Typeface.create("cursive", Typeface.NORMAL)
-        else -> Typeface.SANS_SERIF
+    val style = when {
+        config.fontWeight >= 600 && config.isItalic -> Typeface.BOLD_ITALIC
+        config.fontWeight >= 600 -> Typeface.BOLD
+        config.isItalic -> Typeface.ITALIC
+        else -> Typeface.NORMAL
     }
 
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        Typeface.create(base, config.fontWeight, config.isItalic)
-    } else {
-        val style = when {
-            config.fontWeight >= 600 && config.isItalic -> Typeface.BOLD_ITALIC
-            config.fontWeight >= 600 -> Typeface.BOLD
-            config.isItalic -> Typeface.ITALIC
-            else -> Typeface.NORMAL
+    return when (config.fontFamily) {
+        "MONO" -> Typeface.create(Typeface.MONOSPACE, style)
+        "SERIF" -> Typeface.create(Typeface.SERIF, style)
+        "CONDENSED" -> Typeface.create("sans-serif-condensed", style)
+        "CASUAL" -> Typeface.create("casual", style)
+        "CURSIVE" -> Typeface.create("cursive", style)
+        else -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                Typeface.create(Typeface.SANS_SERIF, config.fontWeight, config.isItalic)
+            } else {
+                Typeface.create(Typeface.SANS_SERIF, style)
+            }
         }
-        Typeface.create(base, style)
     }
 }
 
@@ -1014,7 +1026,6 @@ fun drawReplacementOnCanvas(
     customTypeface: Typeface?,
     eraseOnly: Boolean
 ) {
-    // 1. Erase original text cleanly
     if (config.useSeamlessBg && seamlessPatch != null) {
         canvas.drawBitmap(seamlessPatch.second, seamlessPatch.first.left.toFloat(), seamlessPatch.first.top.toFloat(), null)
     } else {
@@ -1031,10 +1042,8 @@ fun drawReplacementOnCanvas(
         canvas.drawRect(eraseRect, eraserPaint)
     }
 
-    // If user tapped "Remove", stop here after clean background fill!
     if (eraseOnly || config.text.isEmpty()) return
 
-    // 2. Setup Text Paint
     val tf = resolveTypeface(config, customTypeface)
     val textPaint = Paint().apply {
         isAntiAlias = true
@@ -1045,9 +1054,10 @@ fun drawReplacementOnCanvas(
         textScaleX = config.scaleX
         isUnderlineText = config.isUnderline
 
-        if (config.fontFamily == "CUSTOM") {
+        // Apply extra weight/italic support for non-variable & custom fonts
+        if (config.fontFamily != "SANS") {
             isFakeBoldText = config.fontWeight >= 600
-            textSkewX = if (config.isItalic) -0.25f else 0f
+            textSkewX = if (config.isItalic) -0.22f else 0f
         }
 
         if (config.strokeWidth > 0.05f) {
@@ -1066,7 +1076,6 @@ fun drawReplacementOnCanvas(
     val textY = bounds.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f + config.offsetY
     val measuredW = max(10f, textPaint.measureText(config.text))
 
-    // 3. Apply Solid OR Gradient Color
     if (config.useGradientText) {
         textPaint.shader = LinearGradient(
             textX, textY,
@@ -1151,12 +1160,12 @@ fun detectOriginalStyle(bitmap: Bitmap, bounds: Rect, originalText: String): Tex
         isAntiAlias = true
         typeface = Typeface.SANS_SERIF
     }
-    var bestSize = bounds.height().toFloat() * 0.85f
+    var bestSize = bounds.height().toFloat() * 0.80f
     val measuredBounds = Rect()
     testPaint.textSize = bestSize
     testPaint.getTextBounds(originalText, 0, originalText.length, measuredBounds)
     if (measuredBounds.height() > 0) {
-        bestSize *= (bounds.height().toFloat() / measuredBounds.height().toFloat()) * 0.92f
+        bestSize *= (bounds.height().toFloat() / measuredBounds.height().toFloat()) * 0.85f
     }
 
     val autoPadX = max(8, (bounds.height() * 0.14f).toInt()).coerceAtMost(24)
@@ -1199,6 +1208,11 @@ fun saveImageToGallery(context: android.content.Context, bitmap: Bitmap) {
     }
 }
 
+/**
+ * FIXED OCR BOXES:
+ * Line ke saare elements ke bounds ko union karke smart padding add karta hai,
+ * taaki bade text ka left/right/top/bottom kinara kabhi box ke bahar na rahe!
+ */
 fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
     val recognizer = TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
     val image = InputImage.fromBitmap(bitmap, 0)
@@ -1207,9 +1221,21 @@ fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
             val elements = mutableListOf<OcrElement>()
             for (block in visionText.textBlocks) {
                 for (line in block.lines) {
-                    val bounds = line.boundingBox
-                    if (line.text.isNotBlank() && bounds != null) {
-                        elements.add(OcrElement(line.text, bounds))
+                    val baseBounds = line.boundingBox
+                    if (line.text.isNotBlank() && baseBounds != null) {
+                        val unionRect = Rect(baseBounds)
+                        for (word in line.elements) {
+                            word.boundingBox?.let { unionRect.union(it) }
+                        }
+                        val padX = max(6, (unionRect.height() * 0.14f).toInt())
+                        val padY = max(4, (unionRect.height() * 0.08f).toInt())
+                        val expandedRect = Rect(
+                            max(0, unionRect.left - padX),
+                            max(0, unionRect.top - padY),
+                            min(bitmap.width, unionRect.right + padX),
+                            min(bitmap.height, unionRect.bottom + padY)
+                        )
+                        elements.add(OcrElement(line.text, expandedRect))
                     }
                 }
             }

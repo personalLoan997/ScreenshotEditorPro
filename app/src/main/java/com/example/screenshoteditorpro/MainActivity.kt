@@ -90,9 +90,10 @@ data class TextEditConfig(
     val scaleX: Float = 1f,
     val offsetX: Float = 0f,
     val offsetY: Float = 0f,
-    val padLeft: Int = 10,
-    val padRight: Int = 10,
-    val padVertical: Int = 8,
+    val padLeft: Int = 12,
+    val padRight: Int = 12,
+    val padVertical: Int = 10,
+    val featherRadius: Int = 8,
     val alpha: Int = 255
 )
 
@@ -124,6 +125,7 @@ fun EditorApp() {
     var ocrElements by remember { mutableStateOf<List<OcrElement>>(emptyList()) }
     var canvasSize by remember { mutableStateOf(Size.Zero) }
     var showBoxes by remember { mutableStateOf(true) }
+    var isRemoveMode by remember { mutableStateOf(false) }
 
     var selectedElement by remember { mutableStateOf<OcrElement?>(null) }
     var editConfig by remember { mutableStateOf(TextEditConfig()) }
@@ -138,18 +140,20 @@ fun EditorApp() {
         editConfig.useSeamlessBg,
         editConfig.padLeft,
         editConfig.padRight,
-        editConfig.padVertical
+        editConfig.padVertical,
+        editConfig.featherRadius
     ) {
         val bmp = imageBitmap
         val sel = selectedElement
         if (bmp != null && sel != null && editConfig.useSeamlessBg) {
-            createStreakFreeBackgroundPatch(
+            createCoonsSeamlessPatch(
                 original = bmp,
                 bounds = sel.androidRect,
                 padLeft = editConfig.padLeft,
                 padTop = editConfig.padVertical,
                 padRight = editConfig.padRight,
-                padBottom = editConfig.padVertical
+                padBottom = editConfig.padVertical,
+                feather = editConfig.featherRadius
             )
         } else {
             null
@@ -165,6 +169,7 @@ fun EditorApp() {
             ocrElements = emptyList()
             selectedElement = null
             undoStack = emptyList()
+            isRemoveMode = false
             zoomLevel = 1f
 
             coroutineScope.launch(Dispatchers.IO) {
@@ -178,7 +183,7 @@ fun EditorApp() {
                         isLoading = false
                         runOcr(imageBitmap!!) { elements ->
                             ocrElements = elements
-                            statusText = if (elements.isEmpty()) "No text found." else "Tap any blue box to edit or remove."
+                            statusText = if (elements.isEmpty()) "No text found." else "Tap a box to Edit, or turn on Remove Mode."
                         }
                     }
                 } catch (e: Exception) {
@@ -231,12 +236,12 @@ fun EditorApp() {
                 Text(
                     "Screenshot Editor Pro",
                     color = androidx.compose.ui.graphics.Color.White,
-                    fontSize = 16.sp,
+                    fontSize = 15.sp,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     statusText,
-                    color = androidx.compose.ui.graphics.Color(0xFF38BDF8),
+                    color = if (isRemoveMode) androidx.compose.ui.graphics.Color(0xFFF87171) else androidx.compose.ui.graphics.Color(0xFF38BDF8),
                     fontSize = 11.sp,
                     maxLines = 1
                 )
@@ -257,6 +262,26 @@ fun EditorApp() {
                             modifier = Modifier.height(32.dp)
                         ) {
                             Text("${zoomLevel.toInt()}x", fontSize = 11.sp)
+                        }
+                    } else {
+                        // DIRECT 1-TAP REMOVE MODE TOGGLE
+                        Button(
+                            onClick = {
+                                isRemoveMode = !isRemoveMode
+                                showBoxes = true
+                                statusText = if (isRemoveMode) "REMOVE MODE: Tap any red box to erase!" else "EDIT MODE: Tap any blue box to edit."
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isRemoveMode) androidx.compose.ui.graphics.Color(0xFFEF4444) else androidx.compose.ui.graphics.Color(0xFF1E293B)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Text(
+                                if (isRemoveMode) "Remove: ON" else "Remove Mode",
+                                fontSize = 11.sp,
+                                color = androidx.compose.ui.graphics.Color.White
+                            )
                         }
                     }
 
@@ -281,7 +306,7 @@ fun EditorApp() {
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                         modifier = Modifier.height(32.dp)
                     ) {
-                        Text(if (showBoxes) "Hide Box" else "Show Box", fontSize = 11.sp)
+                        Text(if (showBoxes) "Hide" else "Show", fontSize = 11.sp)
                     }
                 }
             }
@@ -350,7 +375,7 @@ fun EditorApp() {
                     ComposeCanvas(
                         modifier = Modifier
                             .fillMaxSize()
-                            .pointerInput(ocrElements, canvasSize, zoomLevel) {
+                            .pointerInput(ocrElements, canvasSize, zoomLevel, isRemoveMode) {
                                 detectTapGestures { offset ->
                                     if (zoomLevel > 1f) return@detectTapGestures
                                     val tapped = ocrElements.find { element ->
@@ -360,12 +385,34 @@ fun EditorApp() {
                                         scaledRect.contains(offset)
                                     }
                                     if (tapped != null) {
-                                        val detected = detectOriginalStyle(bmp, tapped.androidRect, tapped.text)
-                                        selectedElement = tapped
-                                        editConfig = detected
-                                        activeTab = 0
-                                        zoomLevel = 1f
-                                        statusText = "Editing: ${tapped.text}"
+                                        if (isRemoveMode) {
+                                            // INSTANT 1-TAP TEXT REMOVAL
+                                            undoStack = undoStack + Pair(bmp.copy(Bitmap.Config.ARGB_8888, true), ocrElements)
+                                            val updated = bmp.copy(Bitmap.Config.ARGB_8888, true)
+                                            val canvas = Canvas(updated)
+                                            val padX = max(10, (tapped.androidRect.height() * 0.14f).toInt()).coerceAtMost(24)
+                                            val padY = max(8, (tapped.androidRect.height() * 0.12f).toInt()).coerceAtMost(18)
+                                            val patch = createCoonsSeamlessPatch(
+                                                original = updated,
+                                                bounds = tapped.androidRect,
+                                                padLeft = padX,
+                                                padTop = padY,
+                                                padRight = padX,
+                                                padBottom = padY,
+                                                feather = 8
+                                            )
+                                            canvas.drawBitmap(patch.second, patch.first.left.toFloat(), patch.first.top.toFloat(), null)
+                                            imageBitmap = updated
+                                            ocrElements = ocrElements.filter { it != tapped }
+                                            statusText = "Removed: ${tapped.text}"
+                                        } else {
+                                            val detected = detectOriginalStyle(bmp, tapped.androidRect, tapped.text)
+                                            selectedElement = tapped
+                                            editConfig = detected
+                                            activeTab = 0
+                                            zoomLevel = 1f
+                                            statusText = "Editing: ${tapped.text}"
+                                        }
                                     }
                                 }
                             }
@@ -393,7 +440,6 @@ fun EditorApp() {
                                     canvas.nativeCanvas.restore()
                                 }
 
-                                // Show exact erase-area outline when user is in Pos/BG tab
                                 if (activeTab == 3) {
                                     val eraseRect = Rect(
                                         max(0, currentSel.androidRect.left - editConfig.padLeft),
@@ -403,7 +449,7 @@ fun EditorApp() {
                                     )
                                     val scaledErase = scaleRectToFit(eraseRect, bmp.width, bmp.height, canvasSize)
                                     drawRect(
-                                        color = androidx.compose.ui.graphics.Color(0xFF10B981).copy(alpha = 0.75f),
+                                        color = androidx.compose.ui.graphics.Color(0xFF10B981).copy(alpha = 0.7f),
                                         topLeft = Offset(scaledErase.left, scaledErase.top),
                                         size = Size(scaledErase.width, scaledErase.height),
                                         style = Stroke(width = 1.5f)
@@ -411,19 +457,24 @@ fun EditorApp() {
                                 }
                             }
 
-                            // 2. OCR BOXES
+                            // 2. OCR BOXES (Red in Remove Mode, Blue in Edit Mode)
                             if (showBoxes && currentSel == null) {
+                                val boxColor = if (isRemoveMode) {
+                                    androidx.compose.ui.graphics.Color(0xFFEF4444)
+                                } else {
+                                    androidx.compose.ui.graphics.Color(0xFF38BDF8)
+                                }
                                 ocrElements.forEach { element ->
                                     val scaledRect = scaleRectToFit(
                                         element.androidRect, bmp.width, bmp.height, canvasSize
                                     )
                                     drawRect(
-                                        color = androidx.compose.ui.graphics.Color(0xFF38BDF8).copy(alpha = 0.16f),
+                                        color = boxColor.copy(alpha = 0.18f),
                                         topLeft = Offset(scaledRect.left, scaledRect.top),
                                         size = Size(scaledRect.width, scaledRect.height)
                                     )
                                     drawRect(
-                                        color = androidx.compose.ui.graphics.Color(0xFF38BDF8),
+                                        color = boxColor,
                                         topLeft = Offset(scaledRect.left, scaledRect.top),
                                         size = Size(scaledRect.width, scaledRect.height),
                                         style = Stroke(width = 2f)
@@ -447,7 +498,7 @@ fun EditorApp() {
                         .background(androidx.compose.ui.graphics.Color(0xFF141C2E))
                         .padding(10.dp)
                 ) {
-                    // Action Row: Remove | Cancel | Apply
+                    // Action Row: Remove Text | Cancel | Apply
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -481,7 +532,7 @@ fun EditorApp() {
                             contentPadding = PaddingValues(horizontal = 10.dp),
                             modifier = Modifier.height(30.dp)
                         ) {
-                            Text("Remove", fontSize = 11.sp, color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Bold)
+                            Text("Remove Text", fontSize = 11.sp, color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Bold)
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -564,7 +615,6 @@ fun EditorApp() {
 
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    // Active Tab Content
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -727,7 +777,7 @@ fun EditorApp() {
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text("Zero-Streak Seamless BG", color = androidx.compose.ui.graphics.Color.White, fontSize = 12.sp)
+                                    Text("Zero-Seam Coons BG", color = androidx.compose.ui.graphics.Color.White, fontSize = 12.sp)
                                     Switch(
                                         checked = editConfig.useSeamlessBg,
                                         onCheckedChange = { editConfig = editConfig.copy(useSeamlessBg = it) }
@@ -745,6 +795,12 @@ fun EditorApp() {
                                     value = editConfig.offsetY,
                                     range = -40f..40f,
                                     onChange = { editConfig = editConfig.copy(offsetY = it) }
+                                )
+                                CompactSlider(
+                                    label = "Edge Softness (Feather): ${editConfig.featherRadius} px",
+                                    value = editConfig.featherRadius.toFloat(),
+                                    range = 0f..24f,
+                                    onChange = { editConfig = editConfig.copy(featherRadius = it.toInt()) }
                                 )
                                 CompactSlider(
                                     label = "Erase Left Edge: ${editConfig.padLeft} px",
@@ -779,6 +835,7 @@ fun EditorApp() {
                             ocrElements = emptyList()
                             selectedElement = null
                             undoStack = emptyList()
+                            isRemoveMode = false
                             zoomLevel = 1f
                             statusText = "Choose a screenshot to start."
                         },
@@ -889,13 +946,20 @@ fun CompactSlider(
     }
 }
 
-fun createStreakFreeBackgroundPatch(
+/**
+ * PHOTOSHOP-GRADE COONS PATCH + 1D EDGE SMOOTHING + SOFT FEATHER:
+ * - Curved radial glow background ko 100% seamlessly match karta hai
+ * - Outlier filter + edge blur se koi streak nahi aati
+ * - Outer edge par soft alpha feathering se "patti" / seam bilkul gayab ho jata hai!
+ */
+fun createCoonsSeamlessPatch(
     original: Bitmap,
     bounds: Rect,
     padLeft: Int,
     padTop: Int,
     padRight: Int,
-    padBottom: Int
+    padBottom: Int,
+    feather: Int
 ): Pair<Rect, Bitmap> {
     val w = original.width
     val h = original.height
@@ -908,86 +972,120 @@ fun createStreakFreeBackgroundPatch(
     val rectH = max(1, b - t)
     val patch = Bitmap.createBitmap(rectW, rectH, Bitmap.Config.ARGB_8888)
 
-    val ringR = mutableListOf<Int>()
-    val ringG = mutableListOf<Int>()
-    val ringB = mutableListOf<Int>()
-    val margin = 4
-    val stepX = max(1, rectW / 12)
-    val stepY = max(1, rectH / 8)
+    val topY = max(0, t - 2)
+    val botY = min(h - 1, b + 2)
+    val leftX = max(0, l - 2)
+    val rightX = min(w - 1, r + 2)
 
-    for (x in l..r step stepX) {
-        val pTop = original.getPixel(x, max(0, t - margin))
-        val pBot = original.getPixel(x, min(h - 1, b + margin))
-        ringR.add(Color.red(pTop)); ringG.add(Color.green(pTop)); ringB.add(Color.blue(pTop))
-        ringR.add(Color.red(pBot)); ringG.add(Color.green(pBot)); ringB.add(Color.blue(pBot))
-    }
-    for (y in t..b step stepY) {
-        val pLeft = original.getPixel(max(0, l - margin), y)
-        val pRight = original.getPixel(min(w - 1, r + margin), y)
-        ringR.add(Color.red(pLeft)); ringG.add(Color.green(pLeft)); ringB.add(Color.blue(pLeft))
-        ringR.add(Color.red(pRight)); ringG.add(Color.green(pRight)); ringB.add(Color.blue(pRight))
-    }
+    val rawTop = IntArray(rectW) { x -> original.getPixel((l + x).coerceIn(0, w - 1), topY) }
+    val rawBot = IntArray(rectW) { x -> original.getPixel((l + x).coerceIn(0, w - 1), botY) }
+    val rawLeft = IntArray(rectH) { y -> original.getPixel(leftX, (t + y).coerceIn(0, h - 1)) }
+    val rawRight = IntArray(rectH) { y -> original.getPixel(rightX, (t + y).coerceIn(0, h - 1)) }
 
-    ringR.sort(); ringG.sort(); ringB.sort()
-    val medR = if (ringR.isNotEmpty()) ringR[ringR.size / 2] else 20
-    val medG = if (ringG.isNotEmpty()) ringG[ringG.size / 2] else 20
-    val medB = if (ringB.isNotEmpty()) ringB[ringB.size / 2] else 20
-    val medianBg = Color.rgb(medR, medG, medB)
-
-    fun sampleCleanCorner(cx: Int, cy: Int): Int {
-        var rSum = 0L; var gSum = 0L; var bSum = 0L; var count = 0
-        for (dy in -3..3 step 2) {
-            for (dx in -3..3 step 2) {
-                val px = original.getPixel((cx + dx).coerceIn(0, w - 1), (cy + dy).coerceIn(0, h - 1))
-                val diff = abs(Color.red(px) - medR) + abs(Color.green(px) - medG) + abs(Color.blue(px) - medB)
-                if (diff < 65) {
-                    rSum += Color.red(px); gSum += Color.green(px); bSum += Color.blue(px); count++
-                }
-            }
+    // 1. Compute global median of the outer ring to filter out any stray text/icon pixels
+    val allR = mutableListOf<Int>()
+    val allG = mutableListOf<Int>()
+    val allB = mutableListOf<Int>()
+    fun collect(arr: IntArray) {
+        val step = max(1, arr.size / 15)
+        for (i in arr.indices step step) {
+            allR.add(Color.red(arr[i])); allG.add(Color.green(arr[i])); allB.add(Color.blue(arr[i]))
         }
-        return if (count > 0) Color.rgb((rSum / count).toInt(), (gSum / count).toInt(), (bSum / count).toInt()) else medianBg
+    }
+    collect(rawTop); collect(rawBot); collect(rawLeft); collect(rawRight)
+    allR.sort(); allG.sort(); allB.sort()
+    val medR = if (allR.isNotEmpty()) allR[allR.size / 2] else 20
+    val medG = if (allG.isNotEmpty()) allG[allG.size / 2] else 20
+    val medB = if (allB.isNotEmpty()) allB[allB.size / 2] else 20
+    val medColor = Color.rgb(medR, medG, medB)
+
+    // 2. Clean outliers and smooth each 1D edge curve (preserves radial glow, kills streaks)
+    fun cleanAndSmoothEdge(raw: IntArray): Triple<FloatArray, FloatArray, FloatArray> {
+        val n = raw.size
+        val cR = FloatArray(n)
+        val cG = FloatArray(n)
+        val cB = FloatArray(n)
+
+        var lastValid = medColor
+        for (i in 0 until n) {
+            val px = raw[i]
+            val diff = abs(Color.red(px) - medR) + abs(Color.green(px) - medG) + abs(Color.blue(px) - medB)
+            val usePx = if (diff < 85) {
+                lastValid = px
+                px
+            } else {
+                lastValid
+            }
+            cR[i] = Color.red(usePx).toFloat()
+            cG[i] = Color.green(usePx).toFloat()
+            cB[i] = Color.blue(usePx).toFloat()
+        }
+
+        // 1D box smooth (radius 6px)
+        val sR = FloatArray(n)
+        val sG = FloatArray(n)
+        val sB = FloatArray(n)
+        val rad = 6
+        for (i in 0 until n) {
+            var rSum = 0f; var gSum = 0f; var bSum = 0f; var cnt = 0
+            val start = max(0, i - rad)
+            val end = min(n - 1, i + rad)
+            for (k in start..end) {
+                rSum += cR[k]; gSum += cG[k]; bSum += cB[k]; cnt++
+            }
+            sR[i] = rSum / cnt; sG[i] = gSum / cnt; sB[i] = bSum / cnt
+        }
+        return Triple(sR, sG, sB)
     }
 
-    val tl = sampleCleanCorner(max(0, l - margin), max(0, t - margin))
-    val tr = sampleCleanCorner(min(w - 1, r + margin), max(0, t - margin))
-    val bl = sampleCleanCorner(max(0, l - margin), min(h - 1, b + margin))
-    val br = sampleCleanCorner(min(w - 1, r + margin), min(h - 1, b + margin))
+    val (tR, tG, tB) = cleanAndSmoothEdge(rawTop)
+    val (bR, bG, bB) = cleanAndSmoothEdge(rawBot)
+    val (lR, lG, lB) = cleanAndSmoothEdge(rawLeft)
+    val (rR, rG, rB) = cleanAndSmoothEdge(rawRight)
 
-    val tlR = Color.red(tl); val tlG = Color.green(tl); val tlB = Color.blue(tl)
-    val trR = Color.red(tr); val trG = Color.green(tr); val trB = Color.blue(tr)
-    val blR = Color.red(bl); val blG = Color.green(bl); val blB = Color.blue(bl)
-    val brR = Color.red(br); val brG = Color.green(br); val brB = Color.blue(br)
+    // Consistent corner values from smoothed edges
+    val tlR = (tR[0] + lR[0]) * 0.5f; val tlG = (tG[0] + lG[0]) * 0.5f; val tlB = (tB[0] + lB[0]) * 0.5f
+    val trR = (tR[rectW - 1] + rR[0]) * 0.5f; val trG = (tG[rectW - 1] + rG[0]) * 0.5f; val trB = (tB[rectW - 1] + rB[0]) * 0.5f
+    val blR = (bR[0] + lR[rectH - 1]) * 0.5f; val blG = (bG[0] + lG[rectH - 1]) * 0.5f; val blB = (bB[0] + lB[rectH - 1]) * 0.5f
+    val brR = (bR[rectW - 1] + rR[rectH - 1]) * 0.5f; val brG = (bG[rectW - 1] + rG[rectH - 1]) * 0.5f; val brB = (bB[rectW - 1] + rB[rectH - 1]) * 0.5f
 
+    // 3. Coons Patch Surface Interpolation + Soft Feathered Alpha Edge
     val pixels = IntArray(rectW * rectH)
     for (y in 0 until rectH) {
         val v = if (rectH > 1) y.toFloat() / (rectH - 1) else 0.5f
+        val oneMinusV = 1f - v
+        val distY = min(y, rectH - 1 - y)
+
         for (x in 0 until rectW) {
             val u = if (rectW > 1) x.toFloat() / (rectW - 1) else 0.5f
+            val oneMinusU = 1f - u
 
-            val topR = tlR * (1f - u) + trR * u
-            val botR = blR * (1f - u) + brR * u
-            val outR = (topR * (1f - v) + botR * v).toInt().coerceIn(0, 255)
+            val cR = oneMinusV * tR[x] + v * bR[x] + oneMinusU * lR[y] + u * rR[y] -
+                    (oneMinusU * oneMinusV * tlR + u * oneMinusV * trR + oneMinusU * v * blR + u * v * brR)
+            val cG = oneMinusV * tG[x] + v * bG[x] + oneMinusU * lG[y] + u * rG[y] -
+                    (oneMinusU * oneMinusV * tlG + u * oneMinusV * trG + oneMinusU * v * blG + u * v * brG)
+            val cB = oneMinusV * tB[x] + v * bB[x] + oneMinusU * lB[y] + u * rB[y] -
+                    (oneMinusU * oneMinusV * tlB + u * oneMinusV * trB + oneMinusU * v * blB + u * v * brB)
 
-            val topG = tlG * (1f - u) + trG * u
-            val botG = blG * (1f - u) + brG * u
-            val outG = (topG * (1f - v) + botG * v).toInt().coerceIn(0, 255)
+            val minDist = min(min(x, rectW - 1 - x), distY)
+            val alpha = if (feather > 0 && minDist < feather) {
+                (((minDist + 1f) / (feather + 1f)) * 255f).toInt().coerceIn(0, 255)
+            } else {
+                255
+            }
 
-            val topB = tlB * (1f - u) + trB * u
-            val botB = blB * (1f - u) + brB * u
-            val outB = (topB * (1f - v) + botB * v).toInt().coerceIn(0, 255)
-
-            pixels[y * rectW + x] = Color.rgb(outR, outG, outB)
+            pixels[y * rectW + x] = Color.argb(
+                alpha,
+                cR.toInt().coerceIn(0, 255),
+                cG.toInt().coerceIn(0, 255),
+                cB.toInt().coerceIn(0, 255)
+            )
         }
     }
     patch.setPixels(pixels, 0, rectW, 0, 0, rectW, rectH)
     return Pair(Rect(l, t, r, b), patch)
 }
 
-/**
- * FIXED FONT RESOLVER:
- * Xiaomi / Android 9+ par MONO, SERIF, CONDENSED, CASUAL, CURSIVE
- * ab Typeface.create(base, weight, italic) ki wajah se reset nahi honge!
- */
 fun resolveTypeface(config: TextEditConfig, customTypeface: Typeface?): Typeface {
     if (config.fontFamily == "CUSTOM" && customTypeface != null) {
         return customTypeface
@@ -1054,7 +1152,6 @@ fun drawReplacementOnCanvas(
         textScaleX = config.scaleX
         isUnderlineText = config.isUnderline
 
-        // Apply extra weight/italic support for non-variable & custom fonts
         if (config.fontFamily != "SANS") {
             isFakeBoldText = config.fontWeight >= 600
             textSkewX = if (config.isItalic) -0.22f else 0f
@@ -1168,8 +1265,8 @@ fun detectOriginalStyle(bitmap: Bitmap, bounds: Rect, originalText: String): Tex
         bestSize *= (bounds.height().toFloat() / measuredBounds.height().toFloat()) * 0.85f
     }
 
-    val autoPadX = max(8, (bounds.height() * 0.14f).toInt()).coerceAtMost(24)
-    val autoPadY = max(6, (bounds.height() * 0.10f).toInt()).coerceAtMost(16)
+    val autoPadX = max(10, (bounds.height() * 0.14f).toInt()).coerceAtMost(24)
+    val autoPadY = max(8, (bounds.height() * 0.12f).toInt()).coerceAtMost(18)
 
     return TextEditConfig(
         text = originalText,
@@ -1182,7 +1279,8 @@ fun detectOriginalStyle(bitmap: Bitmap, bounds: Rect, originalText: String): Tex
         fontWeight = detectedWeight,
         padLeft = autoPadX,
         padRight = autoPadX,
-        padVertical = autoPadY
+        padVertical = autoPadY,
+        featherRadius = 8
     )
 }
 
@@ -1208,11 +1306,6 @@ fun saveImageToGallery(context: android.content.Context, bitmap: Bitmap) {
     }
 }
 
-/**
- * FIXED OCR BOXES:
- * Line ke saare elements ke bounds ko union karke smart padding add karta hai,
- * taaki bade text ka left/right/top/bottom kinara kabhi box ke bahar na rahe!
- */
 fun runOcr(bitmap: Bitmap, onResult: (List<OcrElement>) -> Unit) {
     val recognizer = TextRecognition.getClient(DevanagariTextRecognizerOptions.Builder().build())
     val image = InputImage.fromBitmap(bitmap, 0)

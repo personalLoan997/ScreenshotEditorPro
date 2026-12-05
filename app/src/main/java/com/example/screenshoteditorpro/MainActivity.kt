@@ -141,6 +141,60 @@ data class TextEditConfig(
     val alpha: Int = 255
 )
 
+/**
+ * Direct /system/fonts/ loader so Font Family buttons ALWAYS work on Xiaomi/MIUI/HyperOS & all Android phones!
+ */
+object SystemFontCache {
+    private var loaded = false
+    private val cache = mutableMapOf<String, Typeface>()
+
+    private fun loadFirstExisting(candidates: List<String>, fallback: Typeface): Typeface {
+        val fontDir = File("/system/fonts")
+        if (fontDir.exists() && fontDir.isDirectory) {
+            for (name in candidates) {
+                val f = File(fontDir, name)
+                if (f.exists() && f.canRead()) {
+                    try {
+                        return Typeface.createFromFile(f)
+                    } catch (_: Exception) { }
+                }
+            }
+        }
+        return fallback
+    }
+
+    fun getFont(familyKey: String): Typeface {
+        if (!loaded) {
+            loaded = true
+            cache["SANS"] = loadFirstExisting(
+                listOf("Roboto-Regular.ttf", "RobotoStatic-Regular.ttf", "DroidSans.ttf"),
+                Typeface.SANS_SERIF
+            )
+            cache["MONO"] = loadFirstExisting(
+                listOf("DroidSansMono.ttf", "RobotoMono-Regular.ttf", "CutiveMono.ttf", "NotoSansMono-Regular.ttf"),
+                Typeface.MONOSPACE
+            )
+            cache["SERIF"] = loadFirstExisting(
+                listOf("NotoSerif-Regular.ttf", "DroidSerif-Regular.ttf", "SourceSerifPro-Regular.ttf"),
+                Typeface.SERIF
+            )
+            cache["CONDENSED"] = loadFirstExisting(
+                listOf("RobotoCondensed-Regular.ttf", "Roboto-Condensed.ttf"),
+                Typeface.create("sans-serif-condensed", Typeface.NORMAL)
+            )
+            cache["CASUAL"] = loadFirstExisting(
+                listOf("ComingSoon.ttf", "CarroisGothicSC-Regular.ttf", "Clockopia.ttf"),
+                Typeface.create("casual", Typeface.NORMAL)
+            )
+            cache["CURSIVE"] = loadFirstExisting(
+                listOf("DancingScript-Regular.ttf", "DancingScript-Bold.ttf"),
+                Typeface.create("cursive", Typeface.NORMAL)
+            )
+        }
+        return cache[familyKey] ?: Typeface.SANS_SERIF
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -465,6 +519,9 @@ fun EditorApp() {
                         currentMode == MainToolMode.PRIVACY
                     )
 
+                    // Explicitly read editConfig here so Compose always redraws on any font/style change
+                    val liveConfig = editConfig
+
                     ComposeCanvas(
                         modifier = Modifier
                             .fillMaxSize()
@@ -623,7 +680,7 @@ fun EditorApp() {
                                         bitmapWidth = activeBmp.width,
                                         bitmapHeight = activeBmp.height,
                                         element = currentSel,
-                                        config = editConfig,
+                                        config = liveConfig,
                                         seamlessPatch = bgPatchPair,
                                         customTypeface = customTypeface,
                                         eraseOnly = false
@@ -1709,20 +1766,7 @@ fun createCoonsSeamlessPatch(
 
 fun resolveTypeface(config: TextEditConfig, customTypeface: Typeface?): Typeface {
     if (config.fontFamily == "CUSTOM" && customTypeface != null) return customTypeface
-    val style = when {
-        config.fontWeight >= 600 && config.isItalic -> Typeface.BOLD_ITALIC
-        config.fontWeight >= 600 -> Typeface.BOLD
-        config.isItalic -> Typeface.ITALIC
-        else -> Typeface.NORMAL
-    }
-    return when (config.fontFamily) {
-        "MONO" -> Typeface.create(Typeface.MONOSPACE, style)
-        "SERIF" -> Typeface.create(Typeface.SERIF, style)
-        "CONDENSED" -> Typeface.create("sans-serif-condensed", style)
-        "CASUAL" -> Typeface.create("casual", style)
-        "CURSIVE" -> Typeface.create("cursive", style)
-        else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) Typeface.create(Typeface.SANS_SERIF, config.fontWeight, config.isItalic) else Typeface.create(Typeface.SANS_SERIF, style)
-    }
+    return SystemFontCache.getFont(config.fontFamily)
 }
 
 fun drawReplacementOnCanvas(
@@ -1747,21 +1791,33 @@ fun drawReplacementOnCanvas(
     }
     if (eraseOnly || config.text.isEmpty()) return
 
+    val baseTf = resolveTypeface(config, customTypeface)
+    val autoWeightStroke = when {
+        config.fontWeight >= 900 -> config.textSize * 0.045f
+        config.fontWeight >= 700 -> config.textSize * 0.024f
+        config.fontWeight >= 600 -> config.textSize * 0.014f
+        config.fontWeight >= 500 -> config.textSize * 0.007f
+        else -> 0f
+    }
+    val totalStroke = config.strokeWidth + autoWeightStroke
+
     val textPaint = Paint().apply {
         isAntiAlias = true
         isSubpixelText = true
         textSize = config.textSize
-        typeface = resolveTypeface(config, customTypeface)
+        typeface = baseTf
         letterSpacing = config.letterSpacing
-        textScaleX = config.scaleX
+        textScaleX = if (config.fontFamily == "CONDENSED") config.scaleX * 0.86f else config.scaleX
         isUnderlineText = config.isUnderline
-        if (config.fontFamily != "SANS") {
-            isFakeBoldText = config.fontWeight >= 600
-            textSkewX = if (config.isItalic) -0.22f else 0f
+        isFakeBoldText = config.fontWeight >= 700
+        textSkewX = if (config.isItalic) -0.22f else 0f
+
+        if (totalStroke > 0.05f) {
+            style = Paint.Style.FILL_AND_STROKE
+            strokeWidth = totalStroke
+        } else {
+            style = Paint.Style.FILL
         }
-        if (config.strokeWidth > 0.05f) {
-            style = Paint.Style.FILL_AND_STROKE; strokeWidth = config.strokeWidth
-        } else style = Paint.Style.FILL
         if (config.hasShadow) setShadowLayer(4f, 1.5f, 1.5f, Color.argb(140, 0, 0, 0))
     }
 
@@ -1829,7 +1885,7 @@ fun detectOriginalStyle(bitmap: Bitmap, bounds: Rect, originalText: String): Tex
     val inkRatio = if (totalSampled > 0) totalTextPx.toFloat() / totalSampled.toFloat() else 0f
     val detectedWeight = when { inkRatio > 0.42f -> 700; inkRatio > 0.34f -> 500; else -> 400 }
 
-    val testPaint = Paint().apply { isAntiAlias = true; typeface = Typeface.SANS_SERIF }
+    val testPaint = Paint().apply { isAntiAlias = true; typeface = SystemFontCache.getFont("SANS") }
     var bestSize = bounds.height().toFloat() * 0.78f
     val measuredBounds = Rect()
     testPaint.textSize = bestSize
@@ -1994,10 +2050,6 @@ fun expandRectToCoverInk(bitmap: Bitmap, base: Rect): Rect {
     return Rect(l, t, r, b)
 }
 
-/**
- * Smart RGB Brightness ₹ Detector:
- * Chhote/patle ₹ symbol ko pakad leta hai, lekin bubble ke bahar ke dark/black background par ruk jata hai.
- */
 fun detectMissedLeftSymbolWidth(bitmap: Bitmap, rect: Rect): Int {
     val w = bitmap.width
     val h = bitmap.height
